@@ -3,8 +3,8 @@ plugins {
 }
 
 // 署名設定ファイルの読み込み（環境変数またはユーザーホーム配下から取得）
-def signingPropsPath = System.getenv('FJHOME_ANIM_SIGNING_PROPS')
-        ?: "${System.getProperty('user.home')}/.android/keystores/arrows-m08-fjhome-anim-signing.properties"
+def signingPropsPath = System.getenv('FJHOME_TWEAKS_SIGNING_PROPS')
+        ?: "${System.getProperty('user.home')}/.android/keystores/arrows-m08-fjhome-tweaks-signing.properties"
 def signingPropsFile = file(signingPropsPath)
 def releaseSigningProps = new Properties()
 if (signingPropsFile.isFile()) {
@@ -12,15 +12,19 @@ if (signingPropsFile.isFile()) {
 }
 
 android {
-    namespace 'net.ryuya_dev.fjhomeanim'
-    compileSdk 36
+    namespace 'net.ryuya_dev.fjhometweaks'
+    compileSdk 37
 
     defaultConfig {
-        applicationId 'net.ryuya_dev.fjhomeanim'
+        applicationId 'net.ryuya_dev.fjhometweaks'
         minSdk 35
         targetSdk 36
         versionCode 100
         versionName '1.0.0'
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     androidResources {
@@ -68,4 +72,6 @@ android {
 
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'com.google.android.material:material:1.14.0'
 }

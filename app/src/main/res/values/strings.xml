@@ -1,5 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FjHome Anim Fix</string>
-    <string name="module_description">Restores the AOSP Quickstep app-opening animation disabled in FCNT FjHome.</string>
+    <string name="app_name">FjHome Tweaks</string>
+    <string name="module_description">Extensible Vector (libxposed API 102) enhancement suite for FCNT arrows Home (FjHome).</string>
+
+    <string name="status_connected_title">Connected: %1$s %2$s</string>
+    <string name="status_connected_in_scope">libxposed API %1$d • Scope active (arrows Home)</string>
+    <string name="status_connected_no_scope">libxposed API %1$d • Scope not active for arrows Home</string>
+    <string name="status_disconnected_title">Vector module not active</string>
+    <string name="status_disconnected_detail">Enable FjHome Tweaks in Vector Manager, then restart arrows Home to configure tweaks.</string>
+
+    <string name="target_status_active">FjHome process hooked (PID %1$d • Up to date)</string>
+    <string name="target_status_stale">FjHome needs restart to apply module update (PID %1$d)</string>
+    <string name="target_status_other">FjHome status: %2$s (PID %1$d)</string>
+    <string name="target_status_waiting_restart">FjHome not hooked yet — restart arrows Home once.</string>
+    <string name="target_status_unknown">FjHome hook status unavailable while disconnected.</string>
+
+    <string name="btn_open_fjhome_info">arrows Home Info</string>
+    <string name="btn_refresh_status">Refresh</string>
+
+    <string name="category_animation">Animations</string>
+    <string name="tweak_open_anim_title">Restore app-opening animation</string>
+    <string name="tweak_open_anim_summary">Re-enables AOSP Quickstep icon-origin launch animation (QuickstepLaunch) replaced with ClipReveal in stock FjHome.</string>
+
+    <string name="badge_live_apply">Live</string>
+    <string name="badge_requires_restart">Restart FjHome</string>
+
+    <string name="snackbar_applied_live">Applied immediately to arrows Home</string>
+    <string name="snackbar_applied_restart_needed">Saved — restart arrows Home to apply</string>
+    <string name="error_remote_prefs_unavailable">RemotePreferences unavailable in current framework</string>
+    <string name="error_save_failed">Failed to save setting</string>
+    <string name="error_open_app_info">Could not open arrows Home app info</string>
+
+    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102\nTarget: %2$s</string>
 </resources>

@@ -1,7 +1,6 @@
-package net.ryuya_dev.fjhomeanim;
+package net.ryuya_dev.fjhometweaks.hook;
 
 import android.app.ActivityOptions;
-import android.util.Log;
 import android.view.View;
 
 import java.lang.reflect.Constructor;
@@ -9,31 +8,22 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.libxposed.api.XposedModule;
+import net.ryuya_dev.fjhometweaks.config.TweaksConfig;
 
 /**
- * FCNT 純正ランチャー（FjHome）で無効化されている AOSP Quickstep の
- * アプリ起動アニメーション（QuickstepLaunch）を復活させる Vector モジュール。
+ * FCNT 純正ランチャー（FjHome）で無効化されている AOSP Quickstep 標準の
+ * アプリ起動アニメーション（QuickstepLaunch）を復活させるフック。
  *
- * <p>FjHome の {@code QuickstepTransitionManager.getActivityLaunchOptions} は、
- * 内部で AOSP 標準の {@code ActivityOptions.makeRemoteAnimation(...)} を構築して
- * リスナーや LaunchCookie まで設定した直後に、履歴以外からの起動時のみ
- * {@code makeClipRevealAnimation(...)} へ差し替えて返却している。
- * 本モジュールはその直前に生成された RemoteAnimation 版の {@code ActivityOptions} を
- * スレッドローカルで捕捉し、元の {@code ActivityOptionsWrapper} へ復元して返す。</p>
+ * <p>設定画面からの ON/OFF 変更は RemotePreferences 経由で即座に反映される。</p>
  */
-public final class FjHomeAnimModule extends XposedModule {
+public final class OpenAnimationFeatureHook implements FjHomeFeatureHook {
 
-    private static final String TAG = "FjHomeAnimFix";
-    private static final String TARGET_PACKAGE = "com.fujitsu.mobile_phone.fjhome";
     private static final String TRANSITION_MANAGER_CLASS =
             "com.android.launcher3.QuickstepTransitionManager";
     private static final String ACTIVITY_OPTIONS_WRAPPER_CLASS =
             "com.android.launcher3.util.ActivityOptionsWrapper";
 
-    private static final AtomicBoolean HOOK_INSTALLED = new AtomicBoolean(false);
     private static final ThreadLocal<CaptureState> CAPTURE_STATE = new ThreadLocal<>();
 
     /**
@@ -45,41 +35,14 @@ public final class FjHomeAnimModule extends XposedModule {
         ActivityOptions capturedRemoteOptions;
     }
 
-    public FjHomeAnimModule() {
-        super();
+    @Override
+    public String getFeatureId() {
+        return TweaksConfig.KEY_RESTORE_OPEN_ANIMATION;
     }
 
     @Override
-    public void onPackageReady(PackageReadyParam param) {
-        if (!TARGET_PACKAGE.equals(param.getPackageName())) {
-            return;
-        }
-        if (!HOOK_INSTALLED.compareAndSet(false, true)) {
-            return;
-        }
-
-        ClassLoader classLoader = param.getClassLoader();
-        if (classLoader == null) {
-            log(Log.WARN, TAG, "FjHome の ClassLoader を取得できなかったためフックを中止しました");
-            HOOK_INSTALLED.set(false);
-            return;
-        }
-
-        try {
-            installHooks(classLoader);
-        } catch (Throwable throwable) {
-            HOOK_INSTALLED.set(false);
-            log(Log.ERROR, TAG, "FjHome 起動アニメーションフックの初期化に失敗しました", throwable);
-        }
-    }
-
-    /**
-     * {@code ActivityOptions.makeRemoteAnimation} と
-     * {@code QuickstepTransitionManager.getActivityLaunchOptions} にフックを登録する。
-     *
-     * @param classLoader FjHome アプリの ClassLoader
-     */
-    private void installHooks(ClassLoader classLoader) throws Throwable {
+    public void install(HookContext context) throws Throwable {
+        ClassLoader classLoader = context.getClassLoader();
         Class<?> transitionManagerClass = classLoader.loadClass(TRANSITION_MANAGER_CLASS);
         Class<?> wrapperClass = classLoader.loadClass(ACTIVITY_OPTIONS_WRAPPER_CLASS);
 
@@ -91,25 +54,25 @@ public final class FjHomeAnimModule extends XposedModule {
 
         Constructor<?> wrapperConstructor = findWrapperConstructor(wrapperClass);
         if (wrapperConstructor == null) {
-            log(Log.ERROR, TAG, "ActivityOptionsWrapper のコンストラクタが見つかりませんでした");
+            context.logError("ActivityOptionsWrapper のコンストラクタが見つかりませんでした", null);
             return;
         }
 
         Method launchOptionsMethod = findLaunchOptionsMethod(transitionManagerClass);
         if (launchOptionsMethod == null) {
-            log(Log.ERROR, TAG, "QuickstepTransitionManager.getActivityLaunchOptions が見つかりませんでした");
+            context.logError("QuickstepTransitionManager.getActivityLaunchOptions が見つかりませんでした", null);
             return;
         }
 
         List<Method> makeRemoteMethods = findMakeRemoteAnimationMethods();
         if (makeRemoteMethods.isEmpty()) {
-            log(Log.ERROR, TAG, "ActivityOptions.makeRemoteAnimation が見つかりませんでした");
+            context.logError("ActivityOptions.makeRemoteAnimation が見つかりませんでした", null);
             return;
         }
 
         // getActivityLaunchOptions 実行中に生成される RemoteAnimation 版 ActivityOptions を捕捉する
         for (Method makeRemoteMethod : makeRemoteMethods) {
-            hook(makeRemoteMethod).intercept(chain -> {
+            context.getXposed().hook(makeRemoteMethod).intercept(chain -> {
                 Object result = chain.proceed();
                 CaptureState state = CAPTURE_STATE.get();
                 if (state != null && state.depth > 0 && result instanceof ActivityOptions) {
@@ -119,8 +82,15 @@ public final class FjHomeAnimModule extends XposedModule {
             });
         }
 
-        // ClipReveal に差し替えられた戻り値を、捕捉済みの RemoteAnimation 版 ActivityOptions に差し戻す
-        hook(launchOptionsMethod).intercept(chain -> {
+        // 機能が有効な場合のみ、ClipReveal に差し替えられた戻り値を RemoteAnimation 版へ復元する
+        context.getXposed().hook(launchOptionsMethod).intercept(chain -> {
+            if (!context.isEnabled(
+                    TweaksConfig.KEY_RESTORE_OPEN_ANIMATION,
+                    TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION
+            )) {
+                return chain.proceed();
+            }
+
             CaptureState state = CAPTURE_STATE.get();
             boolean isOuterCall = (state == null);
             if (isOuterCall) {
@@ -146,7 +116,10 @@ public final class FjHomeAnimModule extends XposedModule {
                             return wrapperConstructor.newInstance(remoteOptions, onEndCallback);
                         }
                     } catch (Throwable replaceError) {
-                        log(Log.WARN, TAG, "ActivityOptionsWrapper の差し替えに失敗したため元の結果を使用します", replaceError);
+                        context.logWarn(
+                                "ActivityOptionsWrapper の差し替えに失敗したため元の結果を使用します",
+                                replaceError
+                        );
                     }
                 }
                 return originalResult;
@@ -159,10 +132,8 @@ public final class FjHomeAnimModule extends XposedModule {
             }
         });
 
-        log(
-                Log.INFO,
-                TAG,
-                "FjHome 起動アニメーション復活フックを有効化しました (makeRemoteAnimation="
+        context.logInfo(
+                "起動アニメーション復活フックを有効化しました (makeRemoteAnimation="
                         + makeRemoteMethods.size()
                         + "件)"
         );

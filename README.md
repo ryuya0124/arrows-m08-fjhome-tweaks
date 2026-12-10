@@ -1,28 +1,20 @@
-# FjHome Anim Fix (`arrows-m08-fjhome-anim`)
+# FjHome Tweaks (`arrows-m08-fjhome-tweaks`)
 
-FCNT **arrows Alpha（M08 / Android 16）** の純正ランチャー **arrowsホーム（`com.fujitsu.mobile_phone.fjhome`）** で無効化されている、AOSP Quickstep 標準の**アプリアイコン起動アニメーション**を復活させる **Vector（libxposed API 102）** モジュールです。
+FCNT **arrows Alpha（M08 / Android 16）** の純正ランチャー **arrowsホーム（`com.fujitsu.mobile_phone.fjhome`）** を、純正 APK・システム署名のまま拡張する **Vector（libxposed API 102）** モジュール＆設定アプリです。
 
-純正の `FjHome.apk` やシステム署名を一切書き換えず、既存のホーム配置・ジェスチャー・戻るアニメーションを維持したまま、開く・閉じる両方のアイコン起点アニメーションを有効にします。
+Material 3 の設定画面から各拡張機能を個別 ON/OFF でき、`libxposed` の `RemotePreferences` 経由でランチャープロセスへ設定を連携します。
 
-## 原因と仕組み
+## 現在の搭載機能
 
-`FjHome.apk` の `com.android.launcher3.QuickstepTransitionManager.getActivityLaunchOptions(View, ItemInfo)` には AOSP 標準の `AppLaunchAnimationRunner` / `composeIconLaunchAnimator` / `getOpeningWindowAnimators` がそのまま残っていますが、戻り値だけ FCNT 側で差し替えられています。
+### アニメーション
+- **アプリ起動アニメーションを復活**（`即時反映`）
+  - 純正 `FjHome.apk` の `QuickstepTransitionManager.getActivityLaunchOptions(View, ItemInfo)` で `ClipReveal` に差し替えられている AOSP Quickstep 標準のアイコン起点起動アニメーション（`QuickstepLaunch`）を復活させます。
+  - 設定画面でスイッチを切り替えると、`arrowsホーム` の再起動なしで次のアプリアイコンタップから即座に反映されます。
 
-```java
-// 1. AOSP 標準の RemoteAnimation ("QuickstepLaunch", 500ms) を構築し、リスナーと LaunchCookie まで設定済み
-ActivityOptions remoteOptions = ActivityOptions.makeRemoteAnimation(...);
-// 2. その後 ClipReveal を生成し、履歴以外からの起動時は ClipReveal 側を返してしまっている
-ActivityOptions clipReveal = ActivityOptions.makeClipRevealAnimation(...);
-if (isLaunchingFromRecents) {
-    return new ActivityOptionsWrapper(remoteOptions, runnableList);
-}
-return new ActivityOptionsWrapper(clipReveal, runnableList);
-```
+## 拡張しやすい設計
 
-本モジュールは次の 2 点だけを最小限にフックします。
-
-1. `getActivityLaunchOptions` 実行中に呼ばれた `ActivityOptions.makeRemoteAnimation(...)` の戻り値をスレッドローカルで捕捉
-2. `getActivityLaunchOptions` の戻り値が `ClipReveal` に差し替えられていた場合、`onEndCallback` を維持したまま捕捉済みの RemoteAnimation 版 `ActivityOptions` で `ActivityOptionsWrapper` を復元して返却
+- 機能メタデータ定義: [`TweakRegistry.java`](app/src/main/java/net/ryuya_dev/fjhometweaks/config/TweakRegistry.java)（カテゴリ・タイトル・説明・即時反映フラグを一元管理し、設定画面 UI を動的生成）
+- 機能フック単位の分離: [`FjHomeFeatureHook.java`](app/src/main/java/net/ryuya_dev/fjhometweaks/hook/FjHomeFeatureHook.java) インターフェースで機能ごとに独立実装し、1 機能の例外が他機能に影響しない構成
 
 ## 対応環境
 
@@ -32,11 +24,10 @@ return new ActivityOptionsWrapper(clipReveal, runnableList);
 
 ## インストールと有効化
 
-1. [Releases](https://github.com/ryuya0124/arrows-m08-fjhome-anim/releases) から `arrows-m08-fjhome-anim-v1.0.0.apk` をインストール
-2. **Vector Manager** で **FjHome Anim Fix** を有効化（スコープ `arrowsホーム` は自動設定済み）
-3. `arrowsホーム`（`com.fujitsu.mobile_phone.fjhome`）を強制停止して再起動
-
-※ ランチャーアイコンは作成されません（アプリ一覧を汚しません）。
+1. [Releases](https://github.com/ryuya0124/arrows-m08-fjhome-tweaks/releases) から `arrows-m08-fjhome-tweaks-v1.0.0.apk` をインストール
+2. **Vector Manager** で **FjHome Tweaks** を有効化（スコープ `arrowsホーム` は自動設定済み）
+3. `arrowsホーム`（`com.fujitsu.mobile_phone.fjhome`）を一度強制停止して再起動（アプリ内の「arrowsホーム情報」ボタンから設定画面へ直接移動できます）
+4. **FjHome Tweaks** アプリを開き、Vector 接続・FjHome フック稼働状態を確認して各機能を ON/OFF
 
 ## ビルド方法
 
@@ -44,12 +35,12 @@ return new ActivityOptionsWrapper(clipReveal, runnableList);
 JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew assembleRelease
 ```
 
-署名付きビルドを行う場合は、`~/.android/keystores/arrows-m08-fjhome-anim-signing.properties`（または環境変数 `FJHOME_ANIM_SIGNING_PROPS`）に以下を配置してください。
+署名付きビルドを行う場合は、`~/.android/keystores/arrows-m08-fjhome-tweaks-signing.properties`（または環境変数 `FJHOME_TWEAKS_SIGNING_PROPS`）に以下を配置してください。
 
 ```properties
-storeFile=/path/to/arrows-m08-fjhome-anim-release.jks
+storeFile=/path/to/arrows-m08-fjhome-tweaks-release.jks
 storePassword=...
-keyAlias=fjhomeanim
+keyAlias=fjhometweaks
 keyPassword=...
 ```
 
