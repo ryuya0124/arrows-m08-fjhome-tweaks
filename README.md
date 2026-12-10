@@ -14,12 +14,12 @@ Material 3 の設定画面から各拡張機能を個別 ON/OFF でき、`libxpo
 ## アプデ耐性・ホットリロード・安全性・軽量化
 
 - **Vector API 102 ホットリロード対応**（`autoHotReload=true`）
-  - [`FjHomeTweaksModule.java`](app/src/main/java/net/ryuya_dev/fjhometweaks/hook/FjHomeTweaksModule.java) で `onHotReloading` / `onHotReloaded` を実装し、新世代フックの組み込み完了後に旧フックを無停止解除します。
+  - [`FjHomeTweaksModule.kt`](app/src/main/java/net/ryuya_dev/fjhometweaks/hook/FjHomeTweaksModule.kt) で `onHotReloading` / `onHotReloaded` を実装し、新世代フックの組み込み完了後に旧フックを無停止解除します。
   - 設定画面からも 1 タップで「ホットリロード」を実行でき、モジュール更新時に `arrowsホーム` を再起動する必要がありません。
-- **DexKit 2.3 バイトコード解析＋永続キャッシュ**（[`DexFeatureCache.java`](app/src/main/java/net/ryuya_dev/fjhometweaks/dex/DexFeatureCache.java)）
+- **DexKit 2.3 バイトコード解析＋永続キャッシュ**（[`DexFeatureCache.kt`](app/src/main/java/net/ryuya_dev/fjhometweaks/dex/DexFeatureCache.kt)）
   - クラス名・メソッド名・フィールド名に依存せず、`ActivityOptions.makeRemoteAnimation` と `makeClipRevealAnimation` の呼び出し構造と戻り値ラッパーの型構造から自動特定するため、将来の OS OTA や R8 難読化に耐性を持ちます。
   - 解決結果は DE ストレージ専用ディレクトリへ原子書込でキャッシュし、2 回目以降の起動ではメインスレッドを止めず 1ms 未満で即時フックします（OS・FjHome・モジュール更新時は自動再解析）。
-- **バージョン認識型 CrashGuard（自動セーフモード）**（[`CrashGuard.java`](app/src/main/java/net/ryuya_dev/fjhometweaks/guard/CrashGuard.java)）
+- **バージョン認識型 CrashGuard（自動セーフモード）**（[`CrashGuard.kt`](app/src/main/java/net/ryuya_dev/fjhometweaks/guard/CrashGuard.kt)）
   - 起動試行を FileLock + `fd.sync()` + 原子リネームで記録し、10 秒間の安定稼働確認前に連続 3 回クラッシュした場合は自動でセーフモードへ移行して全フックを停止します。
   - OS / FjHome / モジュールの更新で自動解除されるほか、アプリ UI の「クラッシュ保護をリセット」ボタンから手動解除も可能です。
 - **R8 Full Mode 最適化 & パッケージ軽量化**

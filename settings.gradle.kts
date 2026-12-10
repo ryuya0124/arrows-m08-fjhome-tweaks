@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'arrows-m08-fjhome-tweaks'
-include ':app'
+rootProject.name = "arrows-m08-fjhome-tweaks"
+include(":app")
