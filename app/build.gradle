@@ -1,0 +1,71 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 署名設定ファイルの読み込み（環境変数またはユーザーホーム配下から取得）
+def signingPropsPath = System.getenv('FJHOME_ANIM_SIGNING_PROPS')
+        ?: "${System.getProperty('user.home')}/.android/keystores/arrows-m08-fjhome-anim-signing.properties"
+def signingPropsFile = file(signingPropsPath)
+def releaseSigningProps = new Properties()
+if (signingPropsFile.isFile()) {
+    signingPropsFile.withInputStream { releaseSigningProps.load(it) }
+}
+
+android {
+    namespace 'net.ryuya_dev.fjhomeanim'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'net.ryuya_dev.fjhomeanim'
+        minSdk 35
+        targetSdk 36
+        versionCode 100
+        versionName '1.0.0'
+    }
+
+    androidResources {
+        localeFilters += ['ja', 'en']
+    }
+
+    signingConfigs {
+        if (signingPropsFile.isFile()) {
+            release {
+                storeFile file(releaseSigningProps.getProperty('storeFile'))
+                storePassword releaseSigningProps.getProperty('storePassword')
+                keyAlias releaseSigningProps.getProperty('keyAlias')
+                keyPassword releaseSigningProps.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingPropsFile.isFile()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    packaging {
+        resources {
+            // libxposed メタデータ以外の不要なメタファイルを除外
+            excludes += [
+                    'META-INF/LICENSE*',
+                    'META-INF/NOTICE*',
+                    'META-INF/*.kotlin_module'
+            ]
+        }
+    }
+}
+
+dependencies {
+    compileOnly 'io.github.libxposed:api:102.0.0'
+}
