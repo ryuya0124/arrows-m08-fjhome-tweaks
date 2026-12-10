@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.libxposed.service.HookedTarget;
+import io.github.libxposed.service.HotReloadResult;
 import io.github.libxposed.service.XposedService;
 import net.ryuya_dev.fjhometweaks.BuildConfig;
 import net.ryuya_dev.fjhometweaks.R;
@@ -40,8 +41,8 @@ import net.ryuya_dev.fjhometweaks.guard.GuardStatusStore;
 
 /**
  * FjHome Tweaks のメイン設定画面。
- * Vector 接続・FjHome フック状態・クラッシュ保護（セーフモード）＆DexKit 解析状態の表示と、
- * 各ランチャー拡張機能の個別 ON/OFF およびクラッシュ保護の手動解除を提供する。
+ * Vector 接続・FjHome フック状態・ホットリロード実行・クラッシュ保護＆DexKit 解析状態の表示と、
+ * 各ランチャー拡張機能の個別 ON/OFF を提供する。
  */
 public final class MainActivity extends AppCompatActivity {
 
@@ -50,6 +51,7 @@ public final class MainActivity extends AppCompatActivity {
     private TextView statusTitleView;
     private TextView statusDetailView;
     private TextView targetStatusView;
+    private MaterialButton hotReloadButton;
 
     private MaterialCardView guardCard;
     private TextView guardTitleView;
@@ -63,6 +65,7 @@ public final class MainActivity extends AppCompatActivity {
     private final Map<String, MaterialSwitch> tweakSwitches = new LinkedHashMap<>();
     private final Map<String, TweakDescriptor> descriptorByKey = new LinkedHashMap<>();
 
+    private HookedTarget activeFjHomeTarget;
     private boolean isBindingUi;
 
     private final VectorServiceHolder.Listener serviceListener = this::renderServiceState;
@@ -79,6 +82,7 @@ public final class MainActivity extends AppCompatActivity {
         statusTitleView = findViewById(R.id.status_title);
         statusDetailView = findViewById(R.id.status_detail);
         targetStatusView = findViewById(R.id.target_status);
+        hotReloadButton = findViewById(R.id.btn_hot_reload);
 
         guardCard = findViewById(R.id.guard_card);
         guardTitleView = findViewById(R.id.guard_title);
@@ -95,6 +99,7 @@ public final class MainActivity extends AppCompatActivity {
         setSupportActionBar(toolbar);
         applyEdgeToEdgeInsets();
 
+        hotReloadButton.setOnClickListener(v -> triggerHotReload());
         openFjHomeSettingsButton.setOnClickListener(v -> openFjHomeAppInfo());
         refreshButton.setOnClickListener(v -> renderServiceState(VectorServiceHolder.getService()));
         resetGuardButton.setOnClickListener(v -> resetCrashGuard());
@@ -199,6 +204,7 @@ public final class MainActivity extends AppCompatActivity {
     /** Vector 接続状態・FjHome フック状態・クラッシュ保護状態・各トグル状態を画面へ反映する。 */
     private void renderServiceState(XposedService service) {
         SharedPreferences remotePrefs = null;
+        activeFjHomeTarget = null;
 
         if (service == null) {
             applyCardColors(
@@ -212,6 +218,7 @@ public final class MainActivity extends AppCompatActivity {
             statusTitleView.setText(R.string.status_disconnected_title);
             statusDetailView.setText(R.string.status_disconnected_detail);
             targetStatusView.setText(R.string.target_status_unknown);
+            hotReloadButton.setVisibility(View.GONE);
         } else {
             applyCardColors(
                     statusCard,
@@ -240,7 +247,12 @@ public final class MainActivity extends AppCompatActivity {
                     service.getApiVersion()
             ));
 
-            targetStatusView.setText(buildTargetProcessStatus(service));
+            activeFjHomeTarget = findFjHomeTarget(service);
+            targetStatusView.setText(formatTargetStatus(activeFjHomeTarget));
+
+            boolean canHotReload = activeFjHomeTarget != null;
+            hotReloadButton.setVisibility(canHotReload ? View.VISIBLE : View.GONE);
+            hotReloadButton.setEnabled(canHotReload);
 
             try {
                 remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP);
@@ -255,6 +267,45 @@ public final class MainActivity extends AppCompatActivity {
 
         renderCrashGuardCard(remotePrefs);
         setSwitchesState(remotePrefs);
+    }
+
+    /** 稼働中の FjHome プロセスに対して Vector API 102 ホットリロードを実行する。 */
+    private void triggerHotReload() {
+        XposedService service = VectorServiceHolder.getService();
+        HookedTarget target = activeFjHomeTarget;
+        if (service == null || target == null) {
+            return;
+        }
+        hotReloadButton.setEnabled(false);
+        try {
+            service.hotReloadModule(target, new Bundle(), (reloadedTarget, result) -> runOnUiThread(() -> {
+                hotReloadButton.setEnabled(true);
+                HotReloadResult.Status status = result != null ? result.status() : HotReloadResult.Status.FAILED;
+                if (status == HotReloadResult.Status.SUCCEEDED) {
+                    Snackbar.make(rootContainer, R.string.snackbar_hot_reload_success, Snackbar.LENGTH_SHORT).show();
+                    rootContainer.postDelayed(
+                            () -> renderServiceState(VectorServiceHolder.getService()),
+                            600L
+                    );
+                } else {
+                    String detail = (result != null && result.message() != null && !result.message().isEmpty())
+                            ? result.message()
+                            : String.valueOf(status);
+                    Snackbar.make(
+                            rootContainer,
+                            getString(R.string.snackbar_hot_reload_failed, detail),
+                            Snackbar.LENGTH_LONG
+                    ).show();
+                }
+            }));
+        } catch (Throwable throwable) {
+            hotReloadButton.setEnabled(true);
+            Snackbar.make(
+                    rootContainer,
+                    getString(R.string.snackbar_hot_reload_failed, throwable.getMessage()),
+                    Snackbar.LENGTH_LONG
+            ).show();
+        }
     }
 
     /** クラッシュガードと DexKit 解決状態のカードを描画する。 */
@@ -311,7 +362,6 @@ public final class MainActivity extends AppCompatActivity {
                 ));
             }
             dexStatusView.setText(formatResolverSource(snapshot.resolverSource));
-            // 正常時でもリセット操作できるよう控えめに非表示とし、異常・ストライク記録時のみ表示
             boolean showReset = snapshot.hasReport
                     && snapshot.moduleVersion == BuildConfig.VERSION_CODE
                     && snapshot.strikes > 0;
@@ -334,7 +384,7 @@ public final class MainActivity extends AppCompatActivity {
         return getString(R.string.dex_status_standby);
     }
 
-    /** クラッシュガードを手動解除し、次回 FjHome 起動時にフックを再開させる。 */
+    /** クラッシュガードを手動解除し、次回起動またはホットリロード時にフックを再開させる。 */
     private void resetCrashGuard() {
         XposedService service = VectorServiceHolder.getService();
         if (service == null) {
@@ -368,31 +418,38 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** 対象プロセス（FjHome）のフック稼働状態を文字列化する。 */
-    private String buildTargetProcessStatus(XposedService service) {
+    private static HookedTarget findFjHomeTarget(XposedService service) {
         try {
             List<HookedTarget> targets = service.getRunningTargets();
             if (targets != null) {
                 for (HookedTarget target : targets) {
                     if (TweaksConfig.TARGET_PACKAGE.equals(target.getProcessName())) {
-                        HookedTarget.State state = target.getState();
-                        if (state == HookedTarget.State.UP_TO_DATE) {
-                            return getString(R.string.target_status_active, target.getPid());
-                        }
-                        if (state == HookedTarget.State.STALE) {
-                            return getString(R.string.target_status_stale, target.getPid());
-                        }
-                        return getString(
-                                R.string.target_status_other,
-                                target.getPid(),
-                                String.valueOf(state)
-                        );
+                        return target;
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        return getString(R.string.target_status_waiting_restart);
+        return null;
+    }
+
+    /** 対象プロセス（FjHome）のフック稼働状態を文字列化する。 */
+    private String formatTargetStatus(HookedTarget target) {
+        if (target == null) {
+            return getString(R.string.target_status_waiting_restart);
+        }
+        HookedTarget.State state = target.getState();
+        if (state == HookedTarget.State.UP_TO_DATE) {
+            return getString(R.string.target_status_active, target.getPid());
+        }
+        if (state == HookedTarget.State.STALE) {
+            return getString(R.string.target_status_stale, target.getPid());
+        }
+        return getString(
+                R.string.target_status_other,
+                target.getPid(),
+                String.valueOf(state)
+        );
     }
 
     /** RemotePreferences から各スイッチの表示状態と操作可否を同期する。 */

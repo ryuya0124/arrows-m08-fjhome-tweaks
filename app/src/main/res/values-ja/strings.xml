@@ -1,27 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FjHome Tweaks</string>
-    <string name="module_description">FCNT 純正ランチャー「arrowsホーム（FjHome）」の機能を拡張する Vector（libxposed API 102 / DexKit / クラッシュガード搭載）モジュールです。</string>
+    <string name="module_description">FCNT 純正ランチャー「arrowsホーム（FjHome）」の機能を拡張する Vector（libxposed API 102 / ホットリロード / DexKit / クラッシュガード搭載）モジュールです。</string>
 
     <string name="status_connected_title">接続済み: %1$s %2$s</string>
-    <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中（arrowsホーム）</string>
+    <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中 • ホットリロード対応</string>
     <string name="status_connected_no_scope">libxposed API %1$d • arrowsホームがスコープ対象外です</string>
     <string name="status_disconnected_title">Vector モジュールが無効です</string>
     <string name="status_disconnected_detail">Vector Manager で FjHome Tweaks を有効化し、arrowsホームを再起動すると設定を変更できます。</string>
 
     <string name="target_status_active">FjHome フック稼働中（PID %1$d・最新）</string>
-    <string name="target_status_stale">モジュール更新を反映するため arrowsホームの再起動が必要です（PID %1$d）</string>
+    <string name="target_status_stale">更新あり — 「ホットリロード」で arrowsホームを再起動せず反映できます（PID %1$d）</string>
     <string name="target_status_other">FjHome 状態: %2$s（PID %1$d）</string>
     <string name="target_status_waiting_restart">FjHome 未ロード — arrowsホームを一度再起動してください</string>
     <string name="target_status_unknown">Vector 未接続のため FjHome の状態を取得できません</string>
+
+    <string name="btn_hot_reload">ホットリロード</string>
+    <string name="snackbar_hot_reload_success">arrowsホームを再起動せずホットリロードを完了しました</string>
+    <string name="snackbar_hot_reload_failed">ホットリロード失敗: %1$s</string>
 
     <string name="guard_healthy_title">クラッシュ保護: 正常稼働中</string>
     <string name="guard_healthy_detail_reported">ストライク: %1$d / %2$d • 起動時の連続異常を検知するとフックを自動停止します</string>
     <string name="guard_healthy_detail_standby">監視待機中（連続 %1$d 回失敗で自動セーフモード / OS・FjHome・モジュール更新で自動解除）</string>
     <string name="guard_blocked_title">クラッシュ保護: セーフモード発動中</string>
-    <string name="guard_blocked_detail">起動時の連続異常（%1$d / %2$d）を検知したため、ランチャー保護のため全フックを自動停止しています。下のボタンで解除し、arrowsホームを再起動してください。</string>
+    <string name="guard_blocked_detail">起動時の連続異常（%1$d / %2$d）を検知したため、ランチャー保護のため全フックを自動停止しています。下のボタンで解除し、ホットリロードまたは arrowsホーム再起動を行ってください。</string>
     <string name="btn_reset_crash_guard">クラッシュ保護をリセット</string>
-    <string name="snackbar_guard_reset">クラッシュ保護をリセットしました（arrowsホーム再起動で復帰します）</string>
+    <string name="snackbar_guard_reset">クラッシュ保護をリセットしました（ホットリロードまたは再起動で復帰します）</string>
 
     <string name="dex_status_cache">DexKit: 永続キャッシュから高速解決済み</string>
     <string name="dex_status_scan">DexKit: バイトコード解析で解決＆キャッシュ保存済み</string>
