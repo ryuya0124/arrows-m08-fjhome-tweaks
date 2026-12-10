@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FjHome Tweaks</string>
-    <string name="module_description">Extensible Vector (libxposed API 102) enhancement suite for FCNT arrows Home (FjHome).</string>
+    <string name="module_description">Extensible Vector (libxposed API 102) enhancement suite for FCNT arrows Home (FjHome) with DexKit &amp; CrashGuard.</string>
 
     <string name="status_connected_title">Connected: %1$s %2$s</string>
     <string name="status_connected_in_scope">libxposed API %1$d • Scope active (arrows Home)</string>
@@ -14,6 +14,20 @@
     <string name="target_status_other">FjHome status: %2$s (PID %1$d)</string>
     <string name="target_status_waiting_restart">FjHome not hooked yet — restart arrows Home once.</string>
     <string name="target_status_unknown">FjHome hook status unavailable while disconnected.</string>
+
+    <string name="guard_healthy_title">CrashGuard: Active &amp; Healthy</string>
+    <string name="guard_healthy_detail_reported">Strikes: %1$d / %2$d • Auto-disables hooks after consecutive launch failures</string>
+    <string name="guard_healthy_detail_standby">Standby (threshold: %1$d consecutive failures) • Auto-resets on OS / FjHome / module update</string>
+    <string name="guard_blocked_title">CrashGuard: Safe Mode Active</string>
+    <string name="guard_blocked_detail">Hooks were automatically suspended after %1$d / %2$d consecutive startup crashes. Reset below and restart arrows Home to retry.</string>
+    <string name="btn_reset_crash_guard">Reset CrashGuard</string>
+    <string name="snackbar_guard_reset">CrashGuard reset — restart arrows Home to re-enable hooks</string>
+
+    <string name="dex_status_cache">DexKit: Fast-loaded from persistent cache</string>
+    <string name="dex_status_scan">DexKit: Resolved via bytecode scan &amp; cached</string>
+    <string name="dex_status_fallback">Resolver: Reflection fallback active</string>
+    <string name="dex_status_safe_mode">DexKit: Skipped while in Safe Mode</string>
+    <string name="dex_status_standby">DexKit: Ready (resolves &amp; caches on next FjHome launch)</string>
 
     <string name="btn_open_fjhome_info">arrows Home Info</string>
     <string name="btn_refresh_status">Refresh</string>
@@ -31,5 +45,5 @@
     <string name="error_save_failed">Failed to save setting</string>
     <string name="error_open_app_info">Could not open arrows Home app info</string>
 
-    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102\nTarget: %2$s</string>
+    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\nTarget: %2$s</string>
 </resources>

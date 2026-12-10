@@ -14,6 +14,9 @@ public final class TweaksConfig {
     /** ログ出力用タグ */
     public static final String LOG_TAG = "FjHomeTweaks";
 
+    /** クラッシュガード手動解除エポック（UI 側で現在時刻を保存するとガードを即時解除） */
+    public static final String KEY_CRASH_GUARD_RESET_EPOCH = "crash_guard_reset_epoch";
+
     /** 機能キー: AOSP 標準のアプリアイコン起動アニメーションを復活 */
     public static final String KEY_RESTORE_OPEN_ANIMATION = "restore_open_animation";
 

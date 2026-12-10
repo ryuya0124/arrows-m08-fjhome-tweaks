@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FjHome Tweaks</string>
-    <string name="module_description">FCNT 純正ランチャー「arrowsホーム（FjHome）」の機能を拡張する Vector（libxposed API 102）モジュールです。</string>
+    <string name="module_description">FCNT 純正ランチャー「arrowsホーム（FjHome）」の機能を拡張する Vector（libxposed API 102 / DexKit / クラッシュガード搭載）モジュールです。</string>
 
     <string name="status_connected_title">接続済み: %1$s %2$s</string>
     <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中（arrowsホーム）</string>
@@ -14,6 +14,20 @@
     <string name="target_status_other">FjHome 状態: %2$s（PID %1$d）</string>
     <string name="target_status_waiting_restart">FjHome 未ロード — arrowsホームを一度再起動してください</string>
     <string name="target_status_unknown">Vector 未接続のため FjHome の状態を取得できません</string>
+
+    <string name="guard_healthy_title">クラッシュ保護: 正常稼働中</string>
+    <string name="guard_healthy_detail_reported">ストライク: %1$d / %2$d • 起動時の連続異常を検知するとフックを自動停止します</string>
+    <string name="guard_healthy_detail_standby">監視待機中（連続 %1$d 回失敗で自動セーフモード / OS・FjHome・モジュール更新で自動解除）</string>
+    <string name="guard_blocked_title">クラッシュ保護: セーフモード発動中</string>
+    <string name="guard_blocked_detail">起動時の連続異常（%1$d / %2$d）を検知したため、ランチャー保護のため全フックを自動停止しています。下のボタンで解除し、arrowsホームを再起動してください。</string>
+    <string name="btn_reset_crash_guard">クラッシュ保護をリセット</string>
+    <string name="snackbar_guard_reset">クラッシュ保護をリセットしました（arrowsホーム再起動で復帰します）</string>
+
+    <string name="dex_status_cache">DexKit: 永続キャッシュから高速解決済み</string>
+    <string name="dex_status_scan">DexKit: バイトコード解析で解決＆キャッシュ保存済み</string>
+    <string name="dex_status_fallback">解決方式: リフレクションフォールバック動作中</string>
+    <string name="dex_status_safe_mode">DexKit: セーフモード中のためスキップ</string>
+    <string name="dex_status_standby">DexKit: 待機中（次回 arrowsホーム起動時に自動解析・キャッシュ）</string>
 
     <string name="btn_open_fjhome_info">arrowsホーム情報</string>
     <string name="btn_refresh_status">状態更新</string>
@@ -31,5 +45,5 @@
     <string name="error_save_failed">設定の保存に失敗しました</string>
     <string name="error_open_app_info">arrowsホームのアプリ情報を開けませんでした</string>
 
-    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102\n対象: %2$s</string>
+    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\n対象: %2$s</string>
 </resources>

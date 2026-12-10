@@ -35,10 +35,13 @@ import net.ryuya_dev.fjhometweaks.R;
 import net.ryuya_dev.fjhometweaks.config.TweakDescriptor;
 import net.ryuya_dev.fjhometweaks.config.TweakRegistry;
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig;
+import net.ryuya_dev.fjhometweaks.guard.CrashGuard;
+import net.ryuya_dev.fjhometweaks.guard.GuardStatusStore;
 
 /**
  * FjHome Tweaks のメイン設定画面。
- * Vector 接続・FjHome フック状態のリアルタイム表示と、各ランチャー拡張機能の個別 ON/OFF を提供する。
+ * Vector 接続・FjHome フック状態・クラッシュ保護（セーフモード）＆DexKit 解析状態の表示と、
+ * 各ランチャー拡張機能の個別 ON/OFF およびクラッシュ保護の手動解除を提供する。
  */
 public final class MainActivity extends AppCompatActivity {
 
@@ -47,6 +50,13 @@ public final class MainActivity extends AppCompatActivity {
     private TextView statusTitleView;
     private TextView statusDetailView;
     private TextView targetStatusView;
+
+    private MaterialCardView guardCard;
+    private TextView guardTitleView;
+    private TextView guardDetailView;
+    private TextView dexStatusView;
+    private MaterialButton resetGuardButton;
+
     private LinearLayout tweaksContainer;
     private TextView footerInfoView;
 
@@ -69,6 +79,13 @@ public final class MainActivity extends AppCompatActivity {
         statusTitleView = findViewById(R.id.status_title);
         statusDetailView = findViewById(R.id.status_detail);
         targetStatusView = findViewById(R.id.target_status);
+
+        guardCard = findViewById(R.id.guard_card);
+        guardTitleView = findViewById(R.id.guard_title);
+        guardDetailView = findViewById(R.id.guard_detail);
+        dexStatusView = findViewById(R.id.dex_status);
+        resetGuardButton = findViewById(R.id.btn_reset_crash_guard);
+
         tweaksContainer = findViewById(R.id.tweaks_container);
         footerInfoView = findViewById(R.id.footer_info);
 
@@ -80,6 +97,7 @@ public final class MainActivity extends AppCompatActivity {
 
         openFjHomeSettingsButton.setOnClickListener(v -> openFjHomeAppInfo());
         refreshButton.setOnClickListener(v -> renderServiceState(VectorServiceHolder.getService()));
+        resetGuardButton.setOnClickListener(v -> resetCrashGuard());
 
         buildTweakCards();
         footerInfoView.setText(getString(
@@ -178,78 +196,176 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Vector 接続状態・FjHome フック状態・各トグル状態を画面へ反映する。 */
+    /** Vector 接続状態・FjHome フック状態・クラッシュ保護状態・各トグル状態を画面へ反映する。 */
     private void renderServiceState(XposedService service) {
-        if (service == null) {
-            int containerColor = MaterialColors.getColor(
-                    statusCard,
-                    com.google.android.material.R.attr.colorErrorContainer
-            );
-            int onContainerColor = MaterialColors.getColor(
-                    statusCard,
-                    com.google.android.material.R.attr.colorOnErrorContainer
-            );
-            statusCard.setCardBackgroundColor(containerColor);
-            statusTitleView.setTextColor(onContainerColor);
-            statusDetailView.setTextColor(onContainerColor);
-            targetStatusView.setTextColor(onContainerColor);
+        SharedPreferences remotePrefs = null;
 
+        if (service == null) {
+            applyCardColors(
+                    statusCard,
+                    com.google.android.material.R.attr.colorErrorContainer,
+                    com.google.android.material.R.attr.colorOnErrorContainer,
+                    statusTitleView,
+                    statusDetailView,
+                    targetStatusView
+            );
             statusTitleView.setText(R.string.status_disconnected_title);
             statusDetailView.setText(R.string.status_disconnected_detail);
             targetStatusView.setText(R.string.target_status_unknown);
+        } else {
+            applyCardColors(
+                    statusCard,
+                    com.google.android.material.R.attr.colorPrimaryContainer,
+                    com.google.android.material.R.attr.colorOnPrimaryContainer,
+                    statusTitleView,
+                    statusDetailView,
+                    targetStatusView
+            );
 
-            setSwitchesState(null);
+            statusTitleView.setText(getString(
+                    R.string.status_connected_title,
+                    service.getFrameworkName(),
+                    service.getFrameworkVersion()
+            ));
+
+            boolean inScope = false;
+            try {
+                List<String> scope = service.getScope();
+                inScope = scope != null && scope.contains(TweaksConfig.TARGET_PACKAGE);
+            } catch (Throwable ignored) {
+            }
+
+            statusDetailView.setText(getString(
+                    inScope ? R.string.status_connected_in_scope : R.string.status_connected_no_scope,
+                    service.getApiVersion()
+            ));
+
+            targetStatusView.setText(buildTargetProcessStatus(service));
+
+            try {
+                remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP);
+            } catch (Throwable throwable) {
+                Snackbar.make(
+                        rootContainer,
+                        R.string.error_remote_prefs_unavailable,
+                        Snackbar.LENGTH_LONG
+                ).show();
+            }
+        }
+
+        renderCrashGuardCard(remotePrefs);
+        setSwitchesState(remotePrefs);
+    }
+
+    /** クラッシュガードと DexKit 解決状態のカードを描画する。 */
+    private void renderCrashGuardCard(SharedPreferences remotePrefs) {
+        long currentResetEpoch = 0L;
+        if (remotePrefs != null) {
+            try {
+                currentResetEpoch = remotePrefs.getLong(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH, 0L);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        GuardStatusStore.Snapshot snapshot = GuardStatusStore.readSnapshot(this);
+        boolean activeBlocked = snapshot.isActiveBlocked(BuildConfig.VERSION_CODE, currentResetEpoch);
+
+        if (activeBlocked) {
+            applyCardColors(
+                    guardCard,
+                    com.google.android.material.R.attr.colorErrorContainer,
+                    com.google.android.material.R.attr.colorOnErrorContainer,
+                    guardTitleView,
+                    guardDetailView,
+                    dexStatusView
+            );
+            guardTitleView.setText(R.string.guard_blocked_title);
+            guardDetailView.setText(getString(
+                    R.string.guard_blocked_detail,
+                    snapshot.strikes,
+                    CrashGuard.MAX_STRIKES
+            ));
+            dexStatusView.setText(R.string.dex_status_safe_mode);
+            resetGuardButton.setVisibility(View.VISIBLE);
+            resetGuardButton.setEnabled(remotePrefs != null);
+        } else {
+            applyCardColors(
+                    guardCard,
+                    com.google.android.material.R.attr.colorSurfaceContainerHigh,
+                    com.google.android.material.R.attr.colorOnSurface,
+                    guardTitleView,
+                    guardDetailView,
+                    dexStatusView
+            );
+            guardTitleView.setText(R.string.guard_healthy_title);
+            if (snapshot.hasReport && snapshot.moduleVersion == BuildConfig.VERSION_CODE) {
+                guardDetailView.setText(getString(
+                        R.string.guard_healthy_detail_reported,
+                        snapshot.strikes,
+                        CrashGuard.MAX_STRIKES
+                ));
+            } else {
+                guardDetailView.setText(getString(
+                        R.string.guard_healthy_detail_standby,
+                        CrashGuard.MAX_STRIKES
+                ));
+            }
+            dexStatusView.setText(formatResolverSource(snapshot.resolverSource));
+            // 正常時でもリセット操作できるよう控えめに非表示とし、異常・ストライク記録時のみ表示
+            boolean showReset = snapshot.hasReport
+                    && snapshot.moduleVersion == BuildConfig.VERSION_CODE
+                    && snapshot.strikes > 0;
+            resetGuardButton.setVisibility(showReset ? View.VISIBLE : View.GONE);
+            resetGuardButton.setEnabled(remotePrefs != null);
+        }
+    }
+
+    /** DexKit の解決ソースをユーザー向け文字列へ変換する。 */
+    private String formatResolverSource(String source) {
+        if ("dexkit_cache".equals(source)) {
+            return getString(R.string.dex_status_cache);
+        }
+        if ("dexkit_scan".equals(source)) {
+            return getString(R.string.dex_status_scan);
+        }
+        if ("reflection_fallback".equals(source)) {
+            return getString(R.string.dex_status_fallback);
+        }
+        return getString(R.string.dex_status_standby);
+    }
+
+    /** クラッシュガードを手動解除し、次回 FjHome 起動時にフックを再開させる。 */
+    private void resetCrashGuard() {
+        XposedService service = VectorServiceHolder.getService();
+        if (service == null) {
             return;
         }
-
-        int containerColor = MaterialColors.getColor(
-                statusCard,
-                com.google.android.material.R.attr.colorPrimaryContainer
-        );
-        int onContainerColor = MaterialColors.getColor(
-                statusCard,
-                com.google.android.material.R.attr.colorOnPrimaryContainer
-        );
-        statusCard.setCardBackgroundColor(containerColor);
-        statusTitleView.setTextColor(onContainerColor);
-        statusDetailView.setTextColor(onContainerColor);
-        targetStatusView.setTextColor(onContainerColor);
-
-        String frameworkName = service.getFrameworkName();
-        String frameworkVersion = service.getFrameworkVersion();
-        int apiVersion = service.getApiVersion();
-
-        statusTitleView.setText(getString(
-                R.string.status_connected_title,
-                frameworkName,
-                frameworkVersion
-        ));
-
-        boolean inScope = false;
         try {
-            List<String> scope = service.getScope();
-            inScope = scope != null && scope.contains(TweaksConfig.TARGET_PACKAGE);
-        } catch (Throwable ignored) {
-        }
-
-        statusDetailView.setText(getString(
-                inScope ? R.string.status_connected_in_scope : R.string.status_connected_no_scope,
-                apiVersion
-        ));
-
-        targetStatusView.setText(buildTargetProcessStatus(service));
-
-        SharedPreferences remotePrefs = null;
-        try {
-            remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP);
+            SharedPreferences remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP);
+            long newEpoch = System.currentTimeMillis();
+            remotePrefs.edit()
+                    .putLong(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH, newEpoch)
+                    .apply();
+            GuardStatusStore.clearAll(this);
+            renderCrashGuardCard(remotePrefs);
+            Snackbar.make(rootContainer, R.string.snackbar_guard_reset, Snackbar.LENGTH_LONG).show();
         } catch (Throwable throwable) {
-            Snackbar.make(
-                    rootContainer,
-                    R.string.error_remote_prefs_unavailable,
-                    Snackbar.LENGTH_LONG
-            ).show();
+            Snackbar.make(rootContainer, R.string.error_save_failed, Snackbar.LENGTH_LONG).show();
         }
-        setSwitchesState(remotePrefs);
+    }
+
+    private static void applyCardColors(
+            MaterialCardView card,
+            int containerAttr,
+            int onContainerAttr,
+            TextView... textViews
+    ) {
+        int containerColor = MaterialColors.getColor(card, containerAttr);
+        int onContainerColor = MaterialColors.getColor(card, onContainerAttr);
+        card.setCardBackgroundColor(containerColor);
+        for (TextView textView : textViews) {
+            textView.setTextColor(onContainerColor);
+        }
     }
 
     /** 対象プロセス（FjHome）のフック稼働状態を文字列化する。 */

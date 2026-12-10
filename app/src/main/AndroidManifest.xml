@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <queries>
         <package android:name="com.fujitsu.mobile_phone.fjhome" />
@@ -28,6 +29,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- FjHome プロセスからのクラッシュガード状態報告を受け取る専用プロバイダ（呼び出し元 UID 検証あり） -->
+        <provider
+            android:name=".guard.GuardStatusProvider"
+            android:authorities="${applicationId}.guard"
+            android:directBootAware="true"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
 
     </application>
 

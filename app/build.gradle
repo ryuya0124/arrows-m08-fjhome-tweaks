@@ -19,8 +19,13 @@ android {
         applicationId 'net.ryuya_dev.fjhometweaks'
         minSdk 35
         targetSdk 36
-        versionCode 100
-        versionName '1.0.0'
+        versionCode 110
+        versionName '1.1.0'
+
+        ndk {
+            // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化
+            abiFilters 'arm64-v8a'
+        }
     }
 
     buildFeatures {
@@ -59,6 +64,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // APK 内非圧縮 STORED 配置によりホストプロセスから 3 段ロード可能にする
+            useLegacyPackaging = false
+        }
         resources {
             // libxposed メタデータ以外の不要なメタファイルを除外
             excludes += [
@@ -73,5 +82,6 @@ android {
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'org.luckypray:dexkit:2.3.0'
     implementation 'com.google.android.material:material:1.14.0'
 }
