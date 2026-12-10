@@ -20,7 +20,6 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import io.github.libxposed.service.HookedTarget
-import io.github.libxposed.service.HotReloadResult
 import io.github.libxposed.service.XposedService
 import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.R
@@ -32,8 +31,8 @@ import net.ryuya_dev.fjhometweaks.guard.GuardStatusStore
 
 /**
  * FjHome Tweaks のメイン設定画面。
- * Vector 接続・FjHome フック状態・ホットリロード実行・クラッシュ保護＆DexKit 解析状態の表示と、
- * 各ランチャー拡張機能の個別 ON/OFF を提供する。
+ * Vector 接続・FjHome フック状態・クラッシュ保護＆DexKit 解析状態の表示と、
+ * 各ランチャー拡張機能の個別 ON/OFF を提供する（ホットリロードは更新時に自動発動）。
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: View
@@ -41,7 +40,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusTitleView: TextView
     private lateinit var statusDetailView: TextView
     private lateinit var targetStatusView: TextView
-    private lateinit var hotReloadButton: MaterialButton
 
     private lateinit var guardCard: MaterialCardView
     private lateinit var guardTitleView: TextView
@@ -55,7 +53,6 @@ class MainActivity : AppCompatActivity() {
     private val tweakSwitches = LinkedHashMap<String, MaterialSwitch>()
     private val descriptorByKey = LinkedHashMap<String, TweakDescriptor>()
 
-    private var activeFjHomeTarget: HookedTarget? = null
     private var isBindingUi = false
 
     private val serviceListener = VectorServiceHolder.Listener { renderServiceState(it) }
@@ -71,7 +68,6 @@ class MainActivity : AppCompatActivity() {
         statusTitleView = findViewById(R.id.status_title)
         statusDetailView = findViewById(R.id.status_detail)
         targetStatusView = findViewById(R.id.target_status)
-        hotReloadButton = findViewById(R.id.btn_hot_reload)
 
         guardCard = findViewById(R.id.guard_card)
         guardTitleView = findViewById(R.id.guard_title)
@@ -85,12 +81,13 @@ class MainActivity : AppCompatActivity() {
         setSupportActionBar(toolbar)
         applyEdgeToEdgeInsets()
 
-        hotReloadButton.setOnClickListener { triggerHotReload() }
         findViewById<MaterialButton>(R.id.btn_open_fjhome_info).setOnClickListener {
             openFjHomeAppInfo()
         }
         findViewById<MaterialButton>(R.id.btn_refresh_status).setOnClickListener {
-            renderServiceState(VectorServiceHolder.getService())
+            val service = VectorServiceHolder.getService()
+            VectorServiceHolder.triggerAutoHotReloadIfStale(service)
+            renderServiceState(service)
         }
         resetGuardButton.setOnClickListener { resetCrashGuard() }
 
@@ -180,7 +177,6 @@ class MainActivity : AppCompatActivity() {
     /** Vector 接続状態・FjHome フック状態・クラッシュ保護状態・各トグル状態を画面へ反映する。 */
     private fun renderServiceState(service: XposedService?) {
         var remotePrefs: SharedPreferences? = null
-        activeFjHomeTarget = null
 
         if (service == null) {
             applyCardColors(
@@ -194,7 +190,6 @@ class MainActivity : AppCompatActivity() {
             statusTitleView.setText(R.string.status_disconnected_title)
             statusDetailView.setText(R.string.status_disconnected_detail)
             targetStatusView.setText(R.string.target_status_unknown)
-            hotReloadButton.visibility = View.GONE
         } else {
             applyCardColors(
                 statusCard,
@@ -222,12 +217,11 @@ class MainActivity : AppCompatActivity() {
                     service.apiVersion,
                 )
 
-            activeFjHomeTarget = findFjHomeTarget(service)
-            targetStatusView.text = formatTargetStatus(activeFjHomeTarget)
-
-            val canHotReload = activeFjHomeTarget != null
-            hotReloadButton.visibility = if (canHotReload) View.VISIBLE else View.GONE
-            hotReloadButton.isEnabled = canHotReload
+            val target = findFjHomeTarget(service)
+            targetStatusView.text = formatTargetStatus(target)
+            if (target?.state == HookedTarget.State.STALE) {
+                VectorServiceHolder.triggerAutoHotReloadIfStale(service)
+            }
 
             remotePrefs =
                 runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP) }
@@ -244,52 +238,6 @@ class MainActivity : AppCompatActivity() {
 
         renderCrashGuardCard(remotePrefs)
         setSwitchesState(remotePrefs)
-    }
-
-    /** 稼働中の FjHome プロセスに対して Vector API 102 ホットリロードを実行する。 */
-    private fun triggerHotReload() {
-        val service = VectorServiceHolder.getService() ?: return
-        val target = activeFjHomeTarget ?: return
-        hotReloadButton.isEnabled = false
-
-        runCatching {
-                service.hotReloadModule(target, Bundle()) { _, result ->
-                    runOnUiThread {
-                        hotReloadButton.isEnabled = true
-                        val status = result?.status() ?: HotReloadResult.Status.FAILED
-                        if (status == HotReloadResult.Status.SUCCEEDED) {
-                            Snackbar.make(
-                                    rootContainer,
-                                    R.string.snackbar_hot_reload_success,
-                                    Snackbar.LENGTH_SHORT,
-                                )
-                                .show()
-                            rootContainer.postDelayed(
-                                { renderServiceState(VectorServiceHolder.getService()) },
-                                600L,
-                            )
-                        } else {
-                            val detail =
-                                result?.message()?.takeIf { it.isNotBlank() } ?: status.toString()
-                            Snackbar.make(
-                                    rootContainer,
-                                    getString(R.string.snackbar_hot_reload_failed, detail),
-                                    Snackbar.LENGTH_LONG,
-                                )
-                                .show()
-                        }
-                    }
-                }
-            }
-            .onFailure { error ->
-                hotReloadButton.isEnabled = true
-                Snackbar.make(
-                        rootContainer,
-                        getString(R.string.snackbar_hot_reload_failed, error.message.orEmpty()),
-                        Snackbar.LENGTH_LONG,
-                    )
-                    .show()
-            }
     }
 
     /** クラッシュガードと DexKit 解決状態のカードを描画する。 */
@@ -358,7 +306,7 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.dex_status_standby)
         }
 
-    /** クラッシュガードを手動解除し、次回起動またはホットリロード時にフックを再開させる。 */
+    /** クラッシュガードを手動解除し、次回起動時にフックを再開させる。 */
     private fun resetCrashGuard() {
         val service = VectorServiceHolder.getService() ?: return
         runCatching {
@@ -403,6 +351,7 @@ class MainActivity : AppCompatActivity() {
         if (target == null) return getString(R.string.target_status_waiting_restart)
         return when (target.state) {
             HookedTarget.State.UP_TO_DATE -> getString(R.string.target_status_active, target.pid)
+            HookedTarget.State.RELOADING -> getString(R.string.target_status_reloading, target.pid)
             HookedTarget.State.STALE -> getString(R.string.target_status_stale, target.pid)
             else -> getString(R.string.target_status_other, target.pid, target.state.toString())
         }

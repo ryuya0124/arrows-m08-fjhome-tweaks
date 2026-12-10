@@ -81,12 +81,6 @@ class FjHomeTweaksModule : XposedModule() {
         if (!hooksInitialized.compareAndSet(false, true)) return
 
         val classLoader = param.classLoader
-        if (classLoader == null) {
-            log(Log.WARN, TweaksConfig.LOG_TAG, "FjHome の ClassLoader を取得できなかったためフックを中止しました")
-            hooksInitialized.set(false)
-            return
-        }
-
         val appInfo = param.applicationInfo
         hostClassLoader = classLoader
         hostApkPath = appInfo?.sourceDir

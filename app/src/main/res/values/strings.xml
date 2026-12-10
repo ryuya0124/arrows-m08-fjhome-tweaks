@@ -4,20 +4,18 @@
     <string name="module_description">Extensible Vector (libxposed API 102) enhancement suite for FCNT arrows Home (FjHome) with DexKit, Hot Reload &amp; CrashGuard.</string>
 
     <string name="status_connected_title">Connected: %1$s %2$s</string>
-    <string name="status_connected_in_scope">libxposed API %1$d • Scope active • Hot Reload ready</string>
+    <string name="status_connected_in_scope">libxposed API %1$d • Scope active • Auto Hot Reload</string>
     <string name="status_connected_no_scope">libxposed API %1$d • Scope not active for arrows Home</string>
     <string name="status_disconnected_title">Vector module not active</string>
     <string name="status_disconnected_detail">Enable FjHome Tweaks in Vector Manager, then restart arrows Home to configure tweaks.</string>
 
     <string name="target_status_active">FjHome process hooked (PID %1$d • Up to date)</string>
-    <string name="target_status_stale">Module updated — tap Hot Reload to apply without restarting arrows Home (PID %1$d)</string>
+    <string name="target_status_reloading">Auto hot-reloading arrows Home… (PID %1$d)</string>
+    <string name="target_status_stale">Module update detected — auto hot-reloading… (PID %1$d)</string>
     <string name="target_status_other">FjHome status: %2$s (PID %1$d)</string>
     <string name="target_status_waiting_restart">FjHome not hooked yet — restart arrows Home once.</string>
     <string name="target_status_unknown">FjHome hook status unavailable while disconnected.</string>
 
-    <string name="btn_hot_reload">Hot Reload</string>
-    <string name="snackbar_hot_reload_success">Hot reload succeeded without restarting arrows Home</string>
-    <string name="snackbar_hot_reload_failed">Hot reload failed: %1$s</string>
 
     <string name="guard_healthy_title">CrashGuard: Active &amp; Healthy</string>
     <string name="guard_healthy_detail_reported">Strikes: %1$d / %2$d • Auto-disables hooks after consecutive launch failures</string>
