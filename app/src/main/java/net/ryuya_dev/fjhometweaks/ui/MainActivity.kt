@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
             getString(
                 R.string.footer_info_format,
                 BuildConfig.VERSION_NAME,
-                TweaksConfig.TARGET_PACKAGE,
+                TweaksConfig.scopePackages.joinToString(", "),
             )
     }
 
@@ -208,7 +208,7 @@ class MainActivity : AppCompatActivity() {
                 )
 
             val inScope =
-                runCatching { service.scope.contains(TweaksConfig.TARGET_PACKAGE) }
+                runCatching { service.scope.containsAll(TweaksConfig.scopePackages) }
                     .getOrDefault(false)
             statusDetailView.text =
                 getString(
@@ -217,9 +217,18 @@ class MainActivity : AppCompatActivity() {
                     service.apiVersion,
                 )
 
-            val target = findFjHomeTarget(service)
-            targetStatusView.text = formatTargetStatus(target)
-            if (target?.state == HookedTarget.State.STALE) {
+            val targets =
+                runCatching { service.runningTargets.associateBy { it.processName } }.getOrNull()
+            targetStatusView.text =
+                if (targets == null) {
+                    getString(R.string.target_status_unknown)
+                } else {
+                    listOf(
+                        formatTargetStatus("FjHome", targets[TweaksConfig.TARGET_PACKAGE]),
+                        formatTargetStatus("SystemUI", targets[TweaksConfig.SYSTEMUI_PACKAGE]),
+                    ).joinToString("\n")
+                }
+            if (targets?.values?.any { it.state == HookedTarget.State.STALE } == true) {
                 VectorServiceHolder.triggerAutoHotReloadIfStale(service)
             }
 
@@ -338,22 +347,14 @@ class MainActivity : AppCompatActivity() {
         textViews.forEach { it.setTextColor(onContainerColor) }
     }
 
-    private fun findFjHomeTarget(service: XposedService): HookedTarget? =
-        runCatching {
-                service.runningTargets.firstOrNull {
-                    it.processName == TweaksConfig.TARGET_PACKAGE
-                }
-            }
-            .getOrNull()
-
-    /** 対象プロセス（FjHome）のフック稼働状態を文字列化する。 */
-    private fun formatTargetStatus(target: HookedTarget?): String {
-        if (target == null) return getString(R.string.target_status_waiting_restart)
+    /** 対象プロセスのフック稼働状態を文字列化する。 */
+    private fun formatTargetStatus(label: String, target: HookedTarget?): String {
+        if (target == null) return getString(R.string.target_status_waiting_restart, label)
         return when (target.state) {
-            HookedTarget.State.UP_TO_DATE -> getString(R.string.target_status_active, target.pid)
-            HookedTarget.State.RELOADING -> getString(R.string.target_status_reloading, target.pid)
-            HookedTarget.State.STALE -> getString(R.string.target_status_stale, target.pid)
-            else -> getString(R.string.target_status_other, target.pid, target.state.toString())
+            HookedTarget.State.UP_TO_DATE -> getString(R.string.target_status_active, label, target.pid)
+            HookedTarget.State.RELOADING -> getString(R.string.target_status_reloading, label, target.pid)
+            HookedTarget.State.STALE -> getString(R.string.target_status_stale, label, target.pid)
+            else -> getString(R.string.target_status_other, label, target.pid, target.state.toString())
         }
     }
 

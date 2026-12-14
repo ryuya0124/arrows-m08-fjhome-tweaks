@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "arrows-m08-fjhome-tweaks"
-include(":app")
+include(":app", ":hidden-stubs")

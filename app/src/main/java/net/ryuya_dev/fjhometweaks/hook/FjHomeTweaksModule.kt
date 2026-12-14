@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.fjhometweaks.BuildConfig
+import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.dex.DexFeatureCache
 import net.ryuya_dev.fjhometweaks.guard.CrashGuard
@@ -58,6 +59,7 @@ class FjHomeTweaksModule : XposedModule() {
             }
             .apply { allowCoreThreadTimeOut(true) }
 
+    @Volatile private var hostPackageName: String? = null
     @Volatile private var hostClassLoader: ClassLoader? = null
     @Volatile private var hostApkPath: String? = null
     @Volatile private var hostDeDataDir: String? = null
@@ -70,18 +72,24 @@ class FjHomeTweaksModule : XposedModule() {
      * 有効化する拡張機能フックの一覧を構築する。
      * 新機能を追加する際はここへ [FjHomeFeatureHook] 実装を追加する。
      */
-    private fun createFeatureHooks(): List<FjHomeFeatureHook> = listOf(OpenAnimationFeatureHook())
+    private fun createFeatureHooks(): List<FjHomeFeatureHook> =
+        when (hostPackageName) {
+            TweaksConfig.TARGET_PACKAGE -> listOf(OpenAnimationFeatureHook(), ParallelLaunchFeatureHook())
+            TweaksConfig.SYSTEMUI_PACKAGE -> listOf(SystemUiParallelAnimFeatureHook())
+            else -> emptyList()
+        }
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         configureDexKitModuleSafely()
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != TweaksConfig.TARGET_PACKAGE) return
+        if (param.packageName !in TweaksConfig.scopePackages) return
         if (!hooksInitialized.compareAndSet(false, true)) return
 
         val classLoader = param.classLoader
         val appInfo = param.applicationInfo
+        hostPackageName = param.packageName
         hostClassLoader = classLoader
         hostApkPath = appInfo?.sourceDir
         hostDeDataDir = appInfo?.deviceProtectedDataDir
@@ -101,6 +109,7 @@ class FjHomeTweaksModule : XposedModule() {
         val loader = hostClassLoader ?: return false
         reloadGeneration.incrementAndGet()
         cancelScheduledTasks()
+        if (hostPackageName == TweaksConfig.TARGET_PACKAGE) ParallelLaunchController.retire()
 
         param.setSavedInstanceState(
             arrayListOf<Any?>(
@@ -110,6 +119,7 @@ class FjHomeTweaksModule : XposedModule() {
                 hostDataDir,
                 hostProcessName,
                 ArrayList(hostSplitSourceDirs),
+                hostPackageName,
             ),
         )
         return true
@@ -153,6 +163,10 @@ class FjHomeTweaksModule : XposedModule() {
             }
         }
 
+        hostPackageName =
+            savedList?.getOrNull(6) as? String
+                ?: fallbackInfo?.packageName
+                ?: processName.substringBefore(':').ifBlank { TweaksConfig.TARGET_PACKAGE }
         hostClassLoader = loader
         hostApkPath = apkPath
         hostDeDataDir = deDataDir
@@ -390,6 +404,7 @@ class FjHomeTweaksModule : XposedModule() {
         resetEpoch: Long,
         resolverSource: String,
     ) {
+        if (hostPackageName != TweaksConfig.TARGET_PACKAGE) return
         runCatching {
             val appContext = currentApplicationContext() ?: return
             val extras =

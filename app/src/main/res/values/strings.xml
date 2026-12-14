@@ -5,16 +5,16 @@
 
     <string name="status_connected_title">Connected: %1$s %2$s</string>
     <string name="status_connected_in_scope">libxposed API %1$d • Scope active • Auto Hot Reload</string>
-    <string name="status_connected_no_scope">libxposed API %1$d • Scope not active for arrows Home</string>
+    <string name="status_connected_no_scope">libxposed API %1$d • Enable both arrows Home and SystemUI in scope</string>
     <string name="status_disconnected_title">Vector module not active</string>
     <string name="status_disconnected_detail">Enable FjHome Tweaks in Vector Manager, then restart arrows Home to configure tweaks.</string>
 
-    <string name="target_status_active">FjHome process hooked (PID %1$d • Up to date)</string>
-    <string name="target_status_reloading">Auto hot-reloading arrows Home… (PID %1$d)</string>
-    <string name="target_status_stale">Module update detected — auto hot-reloading… (PID %1$d)</string>
-    <string name="target_status_other">FjHome status: %2$s (PID %1$d)</string>
-    <string name="target_status_waiting_restart">FjHome not hooked yet — restart arrows Home once.</string>
-    <string name="target_status_unknown">FjHome hook status unavailable while disconnected.</string>
+    <string name="target_status_active">%1$s hooked (PID %2$d)</string>
+    <string name="target_status_reloading">%1$s reloading… (PID %2$d)</string>
+    <string name="target_status_stale">%1$s update pending (PID %2$d)</string>
+    <string name="target_status_other">%1$s %3$s (PID %2$d)</string>
+    <string name="target_status_waiting_restart">%1$s not loaded</string>
+    <string name="target_status_unknown">FjHome and SystemUI hook status unavailable.</string>
 
 
     <string name="guard_healthy_title">CrashGuard: Active &amp; Healthy</string>
@@ -38,10 +38,13 @@
     <string name="tweak_open_anim_title">Restore app-opening animation</string>
     <string name="tweak_open_anim_summary">Re-enables AOSP Quickstep icon-origin launch animation (QuickstepLaunch) replaced with ClipReveal in stock FjHome.</string>
 
+    <string name="tweak_parallel_launch_title">Parallel and reversible launch animation</string>
+    <string name="tweak_parallel_launch_summary">With the restored launch animation enabled, swipe up while an app opens to return to Home.</string>
+
     <string name="badge_live_apply">Live</string>
     <string name="badge_requires_restart">Restart FjHome</string>
 
-    <string name="snackbar_applied_live">Applied immediately to arrows Home</string>
+    <string name="snackbar_applied_live">Setting applied</string>
     <string name="snackbar_applied_restart_needed">Saved — restart arrows Home to apply</string>
     <string name="error_remote_prefs_unavailable">RemotePreferences unavailable in current framework</string>
     <string name="error_save_failed">Failed to save setting</string>

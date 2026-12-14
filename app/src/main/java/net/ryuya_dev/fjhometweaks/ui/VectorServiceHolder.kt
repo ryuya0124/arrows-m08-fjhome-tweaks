@@ -16,7 +16,7 @@ import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 
 /**
  * Vector（libxposed service）から提供される [XposedService] をアプリ全体で保持・配信し、
- * モジュール更新後に STALE 状態の FjHome を検知した場合は自動でホットリロードを発動するホルダー。
+ * モジュール更新後に STALE 状態の対象プロセス を検知した場合は自動でホットリロードを発動するホルダー。
  */
 object VectorServiceHolder {
     /** XposedService の接続状態変化または自動ホットリロード完了を受け取るリスナー。 */
@@ -69,7 +69,7 @@ object VectorServiceHolder {
     }
 
     /**
-     * 稼働中の FjHome プロセスが旧バージョン（STALE）であれば、自動でホットリロードを発動する。
+     * 稼働中の対象プロセスが旧バージョン（STALE）であれば、自動でホットリロードを発動する。
      * `module.prop` の `autoHotReload=true` による Vector デーモン側の自動実行に加えて、
      * 更新直後やサービス再接続時にも取りこぼしなく無停止更新を補完する。
      */
@@ -77,7 +77,7 @@ object VectorServiceHolder {
         val activeService = service ?: return
         val targets = runCatching { activeService.runningTargets }.getOrNull() ?: return
         for (target in targets) {
-            if (target.processName != TweaksConfig.TARGET_PACKAGE) continue
+            if (target.processName.substringBefore(':') !in TweaksConfig.scopePackages) continue
             val isStale =
                 target.state == HookedTarget.State.STALE ||
                     (target.state != HookedTarget.State.RELOADING &&

@@ -5,16 +5,16 @@
 
     <string name="status_connected_title">接続済み: %1$s %2$s</string>
     <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中 • 自動ホットリロード有効</string>
-    <string name="status_connected_no_scope">libxposed API %1$d • arrowsホームがスコープ対象外です</string>
+    <string name="status_connected_no_scope">libxposed API %1$d • arrowsホームと SystemUI の両方をスコープに追加してください</string>
     <string name="status_disconnected_title">Vector モジュールが無効です</string>
     <string name="status_disconnected_detail">Vector Manager で FjHome Tweaks を有効化し、arrowsホームを再起動すると設定を変更できます。</string>
 
-    <string name="target_status_active">FjHome フック稼働中（PID %1$d・最新）</string>
-    <string name="target_status_reloading">自動ホットリロード実行中…（PID %1$d）</string>
-    <string name="target_status_stale">モジュール更新を検知 — 自動ホットリロード実行中…（PID %1$d）</string>
-    <string name="target_status_other">FjHome 状態: %2$s（PID %1$d）</string>
-    <string name="target_status_waiting_restart">FjHome 未ロード — arrowsホームを一度再起動してください</string>
-    <string name="target_status_unknown">Vector 未接続のため FjHome の状態を取得できません</string>
+    <string name="target_status_active">%1$s フック稼働中（PID %2$d）</string>
+    <string name="target_status_reloading">%1$s 再ロード中（PID %2$d）</string>
+    <string name="target_status_stale">%1$s 更新待ち（PID %2$d）</string>
+    <string name="target_status_other">%1$s %3$s（PID %2$d）</string>
+    <string name="target_status_waiting_restart">%1$s 未ロード</string>
+    <string name="target_status_unknown">FjHome と SystemUI の状態を取得できません</string>
 
 
     <string name="guard_healthy_title">クラッシュ保護: 正常稼働中</string>
@@ -38,10 +38,13 @@
     <string name="tweak_open_anim_title">アプリ起動アニメーションを復活</string>
     <string name="tweak_open_anim_summary">純正 FjHome で ClipReveal に差し替えられている、AOSP Quickstep 標準のアイコン起点アプリ起動アニメーション（QuickstepLaunch）を有効化します。</string>
 
+    <string name="tweak_parallel_launch_title">並列・逆再生アニメーション</string>
+    <string name="tweak_parallel_launch_summary">起動アニメーションの復活が有効なとき、アプリが開く途中で上にスワイプするとホームに戻れます。</string>
+
     <string name="badge_live_apply">即時反映</string>
     <string name="badge_requires_restart">FjHome 再起動が必要</string>
 
-    <string name="snackbar_applied_live">arrowsホームへ即時反映しました</string>
+    <string name="snackbar_applied_live">設定を反映しました</string>
     <string name="snackbar_applied_restart_needed">保存しました（arrowsホームの再起動で反映）</string>
     <string name="error_remote_prefs_unavailable">RemotePreferences を取得できませんでした</string>
     <string name="error_save_failed">設定の保存に失敗しました</string>

@@ -17,5 +17,13 @@ object TweakRegistry {
                 defaultEnabled = TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION,
                 liveApply = true,
             ),
+            TweakDescriptor(
+                prefKey = TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
+                categoryResId = R.string.category_animation,
+                titleResId = R.string.tweak_parallel_launch_title,
+                summaryResId = R.string.tweak_parallel_launch_summary,
+                defaultEnabled = TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
+                liveApply = true,
+            ),
         )
 }

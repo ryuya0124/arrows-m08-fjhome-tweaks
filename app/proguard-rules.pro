@@ -47,3 +47,10 @@
 # compileOnly 依存に対する警告抑止
 -dontwarn io.github.libxposed.**
 -dontwarn org.luckypray.dexkit.**
+
+# 実機の Binder スタブから呼び出されるコールバックを保持する
+-keepclassmembers class * extends android.window.IRecentsAnimationRunner$Stub {
+    public void onAnimationStart(...);
+    public void onAnimationCanceled(...);
+    public void onTasksAppeared(...);
+}

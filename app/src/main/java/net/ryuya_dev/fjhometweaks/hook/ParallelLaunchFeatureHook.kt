@@ -1,0 +1,189 @@
+package net.ryuya_dev.fjhometweaks.hook
+
+import android.app.ActivityOptions
+import android.appwidget.AppWidgetHostView
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.view.InputEvent
+import android.view.MotionEvent
+import android.view.View
+import android.window.RemoteTransition
+import io.github.libxposed.api.XposedInterface.Invoker
+import java.lang.reflect.Method
+import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
+import net.ryuya_dev.fjhometweaks.config.TweaksConfig
+import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.wrap.DexMethod
+
+class ParallelLaunchFeatureHook : FjHomeFeatureHook {
+    override val featureId = TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION
+    private val launchView = ThreadLocal<View>()
+
+    override fun scanDexBindings(bridge: DexKitBridge): Map<String, String>? =
+        bridge
+            .findMethod {
+                matcher {
+                    addEqString("QuickstepLaunch")
+                    paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
+                }
+            }
+            .singleOrNull()
+            ?.let { mapOf("launch_method" to it.descriptor) }
+
+    override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
+        val loader = context.classLoader
+        val launch =
+            dexBindings["launch_method"]?.let {
+                runCatching { DexMethod(it).getMethodInstance(loader) }.getOrNull()
+            }
+                ?: loader
+                    .loadClass("com.android.launcher3.QuickstepTransitionManager")
+                    .getDeclaredMethod(
+                        "getActivityLaunchOptions",
+                        View::class.java,
+                        loader.loadClass("com.android.launcher3.model.data.ItemInfo"),
+                    )
+        val factory =
+            ActivityOptions::class
+                .java
+                .getDeclaredMethod(
+                    "makeRemoteAnimation",
+                    loader.loadClass("android.view.RemoteAnimationAdapter"),
+                    RemoteTransition::class.java,
+                )
+        val service = loader.loadClass("com.android.quickstep.TouchInteractionService")
+        val input =
+            service.getDeclaredMethod("onInputEvent", InputEvent::class.java).apply {
+                isAccessible = true
+            }
+        val monitorType = loader.loadClass("com.android.systemui.shared.system.InputMonitorCompat")
+        val pilfer = monitorType.getMethod("pilferPointers")
+        val getter =
+            runCatching {
+                    service
+                        .getDeclaredMethod("getInputMonitorCompat", Int::class.javaPrimitiveType)
+                        .apply { isAccessible = true }
+                }
+                .getOrNull()
+        val field =
+            if (getter == null)
+                service.getDeclaredField("mInputMonitorCompat").apply { isAccessible = true }
+            else null
+        val taskView = loader.loadClass("com.android.quickstep.views.TaskView")
+        val bubble = loader.loadClass("com.android.launcher3.BubbleTextView")
+        val boundsMethod =
+            runCatching { bubble.getMethod("getIconBounds", Rect::class.java) }.getOrNull()
+        val iconMethod = runCatching { bubble.getMethod("getIcon") }.getOrNull()
+
+        val originalInput = context.xposed.getInvoker(input).setType(Invoker.Type.ORIGIN)
+        context.xposed.hook(input).intercept { chain ->
+            val event = chain.args[0] as? MotionEvent
+            val consumed =
+                event != null &&
+                    ParallelLaunchController.onInputEvent(event) { displayId ->
+                        val monitor =
+                            if (getter != null) getter.invoke(chain.thisObject, displayId)
+                            else field?.get(chain.thisObject)
+                        if (monitor == null) false
+                        else {
+                            pilfer.invoke(monitor)
+                            // 純正側が既に受け取った押下を打ち切り、次の入力列へ状態を残さない。
+                            val cancel = MotionEvent.obtain(event)
+                            try {
+                                cancel.action = MotionEvent.ACTION_CANCEL
+                                runCatching { originalInput.invoke(chain.thisObject, cancel) }
+                                    .onFailure { context.logWarn("純正ジェスチャーの取り消しに失敗しました", it) }
+                            } finally {
+                                cancel.recycle()
+                            }
+                            true
+                        }
+                    }
+            if (consumed) null else chain.proceed()
+        }
+
+        context.xposed.hook(launch).intercept { chain ->
+            val previous = launchView.get()
+            launchView.set(chain.args[0] as? View)
+            try {
+                chain.proceed()
+            } finally {
+                if (previous == null) launchView.remove() else launchView.set(previous)
+            }
+        }
+
+        context.xposed.hook(factory).intercept { chain ->
+            val view = launchView.get()
+            val transition = chain.args[1] as? RemoteTransition
+            if (
+                view != null &&
+                    transition != null &&
+                    !ParallelLaunchController.retired &&
+                    context.isEnabled(
+                        TweaksConfig.KEY_RESTORE_OPEN_ANIMATION,
+                        TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION,
+                    ) &&
+                    context.isEnabled(
+                        TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
+                        TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
+                    )
+            ) {
+                runCatching {
+                        if (
+                            transition.debugName == "QuickstepLaunch" &&
+                                generateSequence(view) { it.parent as? View }
+                                    .none { it is AppWidgetHostView || taskView.isInstance(it) }
+                        ) {
+                            val rect = iconRect(view, bubble, boundsMethod, iconMethod)
+                            if (!rect.isEmpty)
+                                transition.setRecentsAnimationRunner(
+                                    ParallelLaunchController.createRunner(view, rect)
+                                )
+                        }
+                    }
+                    .onFailure { context.logWarn("並列起動を設定できないため純正アニメーションを使用します", it) }
+            }
+            chain.proceed()
+        }
+        context.logInfo("FjHome の並列起動とジェスチャーフックを有効化しました")
+        return true
+    }
+
+    private fun iconRect(
+        view: View,
+        bubble: Class<*>,
+        boundsMethod: Method?,
+        iconMethod: Method?,
+    ): Rect {
+        val local = Rect(0, 0, view.width, view.height)
+        if (bubble.isInstance(view)) {
+            val bounds = Rect()
+            boundsMethod?.invoke(view, bounds)
+            if (bounds.isEmpty) {
+                val icon = (iconMethod?.invoke(view) as? Drawable)?.bounds
+                if (icon != null && !icon.isEmpty) {
+                    val left = (view.width - icon.width()) / 2
+                    bounds.set(
+                        left,
+                        view.paddingTop,
+                        left + icon.width(),
+                        view.paddingTop + icon.height(),
+                    )
+                }
+            }
+            if (!bounds.isEmpty) local.set(bounds)
+        }
+        // 親ビューのスクロール・拡縮とウィンドウの画面上の位置を反映する。
+        val matrix = android.graphics.Matrix()
+        view.transformMatrixToGlobal(matrix)
+        val mapped = RectF(local)
+        matrix.mapRect(mapped)
+        val origin = floatArrayOf(0f, 0f)
+        matrix.mapPoints(origin)
+        val onScreen = IntArray(2)
+        view.getLocationOnScreen(onScreen)
+        mapped.offset(onScreen[0] - origin[0], onScreen[1] - origin[1])
+        return Rect().also(mapped::round)
+    }
+}

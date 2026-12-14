@@ -7,6 +7,12 @@ object TweaksConfig {
     /** 対象ランチャーのパッケージ名（FCNT arrowsホーム / FjHome） */
     const val TARGET_PACKAGE = "com.fujitsu.mobile_phone.fjhome"
 
+    const val SYSTEMUI_PACKAGE = "com.android.systemui"
+    val scopePackages = setOf(TARGET_PACKAGE, SYSTEMUI_PACKAGE)
+
+    const val KEY_PARALLEL_LAUNCH_ANIMATION = "parallel_launch_animation"
+    const val DEFAULT_PARALLEL_LAUNCH_ANIMATION = true
+
     /** libxposed RemotePreferences のグループ名 */
     const val PREFS_GROUP = "fjhome_tweaks"
 
