@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.fjhometweaks"
         minSdk = 35
         targetSdk = 36
-        versionCode = 127
-        versionName = "1.3.0"
+        versionCode = 129
+        versionName = "1.3.1"
 
         ndk {
             // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化

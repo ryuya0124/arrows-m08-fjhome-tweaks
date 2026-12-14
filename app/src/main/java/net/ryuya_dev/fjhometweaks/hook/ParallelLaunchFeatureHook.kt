@@ -2,6 +2,8 @@ package net.ryuya_dev.fjhometweaks.hook
 
 import android.app.ActivityOptions
 import android.appwidget.AppWidgetHostView
+import android.content.Context
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
@@ -161,15 +163,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             if (
                 view != null &&
                     transition != null &&
-                    !ParallelLaunchController.retired &&
-                    context.isEnabled(
-                        TweaksConfig.KEY_RESTORE_OPEN_ANIMATION,
-                        TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION,
-                    ) &&
-                    context.isEnabled(
-                        TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
-                        TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
-                    )
+                    parallelAnimationEnabled(context)
             ) {
                 runCatching {
                         if (
@@ -207,8 +201,61 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             }
             chain.proceed()
         }
+        runCatching { installCloseSpringHook(context) }
+            .onFailure { context.logWarn("ホームへ閉じるバネのフックを設定できませんでした", it) }
         context.logInfo("FjHome の並列起動とジェスチャーフックを有効化しました")
         return true
+    }
+
+    private fun parallelAnimationEnabled(context: HookContext): Boolean =
+        !ParallelLaunchController.retired &&
+            context.isEnabled(
+                TweaksConfig.KEY_RESTORE_OPEN_ANIMATION,
+                TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION,
+            ) &&
+            context.isEnabled(
+                TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
+                TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
+            )
+
+    private fun installCloseSpringHook(context: HookContext) {
+        val loader = context.classLoader
+        val rectAnim = loader.loadClass("com.android.quickstep.util.RectFSpringAnim")
+        val start = rectAnim.getDeclaredMethod(
+            "start",
+            Context::class.java,
+            loader.loadClass("com.android.launcher3.DeviceProfile"),
+            PointF::class.java,
+        )
+        val springs = arrayOf(
+            rectAnim.getDeclaredField("mRectScaleAnim") to 240f,
+            rectAnim.getDeclaredField("mRectXSpring") to 240f,
+            rectAnim.getDeclaredField("mRectYSpring") to 220f,
+        )
+        for ((field, _) in springs) field.isAccessible = true
+        val getter = springs.first().first.type.getMethod("getSpring")
+        val forceType = getter.returnType
+        val setStiffness = forceType.getMethod("setStiffness", Float::class.javaPrimitiveType)
+        val setDamping = forceType.getMethod("setDampingRatio", Float::class.javaPrimitiveType)
+
+        context.xposed.hook(start).intercept { chain ->
+            // 純正の開始処理で各バネが生成されてから、初回描画の前に調整する。
+            val result = chain.proceed()
+            if (parallelAnimationEnabled(context)) {
+                runCatching {
+                    var applied = false
+                    for ((field, stiffness) in springs) {
+                        val animation = field.get(chain.thisObject) ?: continue
+                        val force = getter.invoke(animation) ?: continue
+                        setStiffness.invoke(force, stiffness)
+                        setDamping.invoke(force, 0.90f)
+                        applied = true
+                    }
+                    if (applied) context.logInfo("PARALLEL_CLOSE_SPRING_TUNED")
+                }.onFailure { context.logWarn("ホームへ閉じるバネの調整に失敗しました", it) }
+            }
+            result
+        }
     }
 
     private fun iconRect(

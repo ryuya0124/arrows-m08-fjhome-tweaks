@@ -216,6 +216,7 @@ internal object ParallelLaunchController {
             task.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
     }
 
+    private const val EXIT_DURATION_MS = 280L
     private const val SWITCH_TIMEOUT_MS = 900L
 
     private data class PendingSwitch(
@@ -231,7 +232,6 @@ internal object ParallelLaunchController {
         val toIcon: Rect,
         val startTimeMs: Long,
         val fromCorner: Float,
-        val durationMs: Long = 200L,
     )
 
     private class Session(
@@ -444,7 +444,7 @@ internal object ParallelLaunchController {
                 animator.scrubbing,
             )
             renderExits()
-            drawTask(opening, frame, iconCorner(p), smoothstep(0.02f, 0.22f, p), 100)
+            drawTask(opening, frame, iconCorner(p), smoothstep(0.01f, 0.14f, p), 100)
             homeScale = 1f
             home
                 ?.takeIf { it.leash.isValid }
@@ -462,7 +462,7 @@ internal object ParallelLaunchController {
                         .setAlpha(it.leash, 1f)
                 }
             transaction.apply()
-            currentView.alpha = 1f - smoothstep(0f, 0.16f, p)
+            currentView.alpha = 1f - smoothstep(0f, 0.14f, p)
             refreshExitTick()
         }
 
@@ -503,7 +503,7 @@ internal object ParallelLaunchController {
             while (iterator.hasNext()) {
                 val exit = iterator.next()
                 val leash = exit.target.leash
-                val t = ((now - exit.startTimeMs).toFloat() / exit.durationMs).coerceIn(0f, 1f)
+                val t = ((now - exit.startTimeMs).toFloat() / EXIT_DURATION_MS).coerceIn(0f, 1f)
                 if (!leash.isValid || t >= 1f) {
                     if (leash.isValid) transaction.setAlpha(leash, 0f).setVisibility(leash, false)
                     iterator.remove()

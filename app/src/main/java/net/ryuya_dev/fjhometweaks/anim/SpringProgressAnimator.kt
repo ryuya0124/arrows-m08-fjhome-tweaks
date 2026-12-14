@@ -9,8 +9,22 @@ import kotlin.math.sqrt
 internal class SpringProgressAnimator(
     private val render: (Float, Float, Float) -> Unit,
     private val settled: (Boolean) -> Unit,
+    private val frames: Frames = MainFrames,
 ) : Choreographer.FrameCallback {
-    private val choreographer = Choreographer.getInstance()
+    interface Frames {
+        fun uptimeMillis(): Long
+        fun post(callback: Choreographer.FrameCallback)
+        fun remove(callback: Choreographer.FrameCallback)
+    }
+
+    private object MainFrames : Frames {
+        private val choreographer = Choreographer.getInstance()
+
+        override fun uptimeMillis() = SystemClock.uptimeMillis()
+        override fun post(callback: Choreographer.FrameCallback) = choreographer.postFrameCallback(callback)
+        override fun remove(callback: Choreographer.FrameCallback) = choreographer.removeFrameCallback(callback)
+    }
+
     var progress = 0f
         private set
 
@@ -50,15 +64,15 @@ internal class SpringProgressAnimator(
     fun beginScrub() {
         stop()
         scrubbing = true
-        lastScrub = SystemClock.uptimeMillis()
+        lastScrub = frames.uptimeMillis()
     }
 
     fun updateScrub(value: Float, x: Float, y: Float) {
         if (!scrubbing) return
-        val now = SystemClock.uptimeMillis()
+        val now = frames.uptimeMillis()
         val dt = (now - lastScrub).coerceAtLeast(1L) / 1000f
-        velocityX = (x - offsetX) / dt
-        velocityY = (y - offsetY) / dt
+        velocityX = ((x - offsetX) / dt).coerceIn(-4000f, 4000f)
+        velocityY = ((y - offsetY) / dt).coerceIn(-4000f, 4000f)
         progress = value.coerceIn(0f, 1f)
         offsetX = x
         offsetY = y
@@ -68,8 +82,11 @@ internal class SpringProgressAnimator(
 
     fun endScrub(velocityProgressPerSec: Float, velocityYPxPerSec: Float) {
         if (!scrubbing) return
-        velocity = velocityProgressPerSec
-        val toHome = velocityYPxPerSec < -600f || velocity < -1.2f || progress < 0.55f
+        // 行き先は指の速さで決め、バネに引き継ぐ初速だけを抑える。
+        val toHome = velocityYPxPerSec < -600f || velocityProgressPerSec < -1.2f || progress < 0.55f
+        velocity =
+            if (toHome) (velocityProgressPerSec * 0.25f).coerceIn(-0.8f, 0.2f)
+            else (velocityProgressPerSec * 0.5f).coerceIn(-0.5f, 2.0f)
         animateTo(if (toHome) 0f else 1f)
     }
 
@@ -80,7 +97,7 @@ internal class SpringProgressAnimator(
     fun stop() {
         running = false
         scrubbing = false
-        choreographer.removeFrameCallback(this)
+        frames.remove(this)
     }
 
     private fun animateTo(destination: Float) {
@@ -88,7 +105,7 @@ internal class SpringProgressAnimator(
         target = destination
         lastFrame = 0L
         running = true
-        choreographer.postFrameCallback(this)
+        frames.post(this)
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -97,10 +114,7 @@ internal class SpringProgressAnimator(
             if (lastFrame == 0L) 0.001f
             else ((frameTimeNanos - lastFrame) * 1e-9f).coerceIn(0.001f, 0.032f)
         lastFrame = frameTimeNanos
-        val opening = target >= 0.5f
-        val stiffness = if (opening) OPEN_STIFFNESS else CLOSE_STIFFNESS
-        val damping = if (opening) OPEN_DAMPING else CLOSE_DAMPING
-        velocity += acceleration(progress - target, velocity, stiffness, damping) * dt
+        velocity += acceleration(progress - target, velocity, PROGRESS_STIFFNESS, PROGRESS_DAMPING) * dt
         velocityX += acceleration(offsetX, velocityX, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
         velocityY += acceleration(offsetY, velocityY, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
         progress = (progress + velocity * dt).coerceIn(0f, 1f)
@@ -122,7 +136,7 @@ internal class SpringProgressAnimator(
             settled(target >= 0.5f)
         } else {
             render(progress, offsetX, offsetY)
-            if (running) choreographer.postFrameCallback(this)
+            if (running) frames.post(this)
         }
     }
 
@@ -130,11 +144,9 @@ internal class SpringProgressAnimator(
         -stiffness * displacement - damping * speed
 
     private companion object {
-        const val OPEN_STIFFNESS = 340f
-        const val CLOSE_STIFFNESS = 380f
-        const val OFFSET_STIFFNESS = 460f
-        val OPEN_DAMPING = 2f * 0.90f * sqrt(OPEN_STIFFNESS)
-        val CLOSE_DAMPING = 2f * 0.92f * sqrt(CLOSE_STIFFNESS)
-        val OFFSET_DAMPING = 2f * 0.94f * sqrt(OFFSET_STIFFNESS)
+        const val PROGRESS_STIFFNESS = 340f
+        val PROGRESS_DAMPING = 2f * 0.90f * sqrt(PROGRESS_STIFFNESS)
+        const val OFFSET_STIFFNESS = 420f
+        val OFFSET_DAMPING = 2f * 0.92f * sqrt(OFFSET_STIFFNESS)
     }
 }
