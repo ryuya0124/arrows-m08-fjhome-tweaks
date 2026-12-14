@@ -17,6 +17,7 @@ public interface IRecentsAnimationRunner extends IInterface {
 
     abstract class Stub extends Binder implements IRecentsAnimationRunner {
         public Stub() { throw new UnsupportedOperationException(); }
+        public static IRecentsAnimationRunner asInterface(IBinder obj) { throw new UnsupportedOperationException(); }
         public IBinder asBinder() { throw new UnsupportedOperationException(); }
     }
 }

@@ -33,6 +33,9 @@ internal class SpringProgressAnimator(
     private var lastScrub = 0L
     private var running = false
 
+    val atRest
+        get() = !running && !scrubbing
+
     fun startOpen() {
         progress = 0f
         velocity = 0f
@@ -72,6 +75,8 @@ internal class SpringProgressAnimator(
 
     fun reverseToHome() = animateTo(0f)
 
+    fun resumeOpen() = animateTo(1f)
+
     fun stop() {
         running = false
         scrubbing = false
@@ -92,9 +97,12 @@ internal class SpringProgressAnimator(
             if (lastFrame == 0L) 0.001f
             else ((frameTimeNanos - lastFrame) * 1e-9f).coerceIn(0.001f, 0.032f)
         lastFrame = frameTimeNanos
-        velocity += acceleration(progress - target, velocity) * dt
-        velocityX += acceleration(offsetX, velocityX) * dt
-        velocityY += acceleration(offsetY, velocityY) * dt
+        val opening = target >= 0.5f
+        val stiffness = if (opening) OPEN_STIFFNESS else CLOSE_STIFFNESS
+        val damping = if (opening) OPEN_DAMPING else CLOSE_DAMPING
+        velocity += acceleration(progress - target, velocity, stiffness, damping) * dt
+        velocityX += acceleration(offsetX, velocityX, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
+        velocityY += acceleration(offsetY, velocityY, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
         progress = (progress + velocity * dt).coerceIn(0f, 1f)
         offsetX += velocityX * dt
         offsetY += velocityY * dt
@@ -118,11 +126,15 @@ internal class SpringProgressAnimator(
         }
     }
 
-    private fun acceleration(displacement: Float, speed: Float) =
-        -STIFFNESS * displacement - damping * speed
+    private fun acceleration(displacement: Float, speed: Float, stiffness: Float, damping: Float) =
+        -stiffness * displacement - damping * speed
 
     private companion object {
-        const val STIFFNESS = 280f
-        val damping = 2f * 0.88f * sqrt(STIFFNESS)
+        const val OPEN_STIFFNESS = 340f
+        const val CLOSE_STIFFNESS = 380f
+        const val OFFSET_STIFFNESS = 460f
+        val OPEN_DAMPING = 2f * 0.90f * sqrt(OPEN_STIFFNESS)
+        val CLOSE_DAMPING = 2f * 0.92f * sqrt(CLOSE_STIFFNESS)
+        val OFFSET_DAMPING = 2f * 0.94f * sqrt(OFFSET_STIFFNESS)
     }
 }

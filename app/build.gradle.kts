@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.fjhometweaks"
         minSdk = 35
         targetSdk = 36
-        versionCode = 123
-        versionName = "1.3.0-alpha1"
+        versionCode = 127
+        versionName = "1.3.0"
 
         ndk {
             // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化
@@ -95,6 +95,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     compileOnly(project(":hidden-stubs"))
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")

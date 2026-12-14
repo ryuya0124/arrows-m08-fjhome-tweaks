@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import android.view.InputEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.window.RemoteTransition
 import io.github.libxposed.api.XposedInterface.Invoker
 import java.lang.reflect.Method
@@ -76,12 +77,51 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             runCatching { bubble.getMethod("getIconBounds", Rect::class.java) }.getOrNull()
         val iconMethod = runCatching { bubble.getMethod("getIcon") }.getOrNull()
 
+        runCatching {
+                val resumed =
+                    loader.loadClass("com.android.launcher3.BaseActivity")
+                        .getDeclaredMethod("hasBeenResumed")
+                check(resumed.returnType == Boolean::class.javaPrimitiveType)
+                context.xposed.hook(resumed).intercept { chain ->
+                    if (ParallelLaunchController.isSwitchingLaunch()) true else chain.proceed()
+                }
+            }
+            .onFailure { context.logWarn("割り込み起動用の再開状態フックを設定できませんでした", it) }
+
+        fun findIconAt(rootView: View, rawX: Float, rawY: Float): Pair<View, Rect>? {
+            if (
+                !rootView.isShown ||
+                    rootView.alpha <= 0f ||
+                    rootView is AppWidgetHostView ||
+                    taskView.isInstance(rootView)
+            )
+                return null
+            if (bubble.isInstance(rootView)) {
+                val visible = Rect()
+                if (
+                    rootView.getLocalVisibleRect(visible) &&
+                        RectF(screenRect(rootView, visible)).contains(rawX, rawY)
+                ) {
+                    val icon = iconRect(rootView, bubble, boundsMethod, iconMethod)
+                    if (!icon.isEmpty) return rootView to icon
+                }
+            }
+            if (rootView is ViewGroup) {
+                for (index in rootView.childCount - 1 downTo 0) {
+                    findIconAt(rootView.getChildAt(index), rawX, rawY)?.let {
+                        return it
+                    }
+                }
+            }
+            return null
+        }
+
         val originalInput = context.xposed.getInvoker(input).setType(Invoker.Type.ORIGIN)
         context.xposed.hook(input).intercept { chain ->
             val event = chain.args[0] as? MotionEvent
             val consumed =
                 event != null &&
-                    ParallelLaunchController.onInputEvent(event) { displayId ->
+                    ParallelLaunchController.onInputEvent(event) { displayId, cancelOriginal ->
                         val monitor =
                             if (getter != null) getter.invoke(chain.thisObject, displayId)
                             else field?.get(chain.thisObject)
@@ -89,13 +129,15 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                         else {
                             pilfer.invoke(monitor)
                             // 純正側が既に受け取った押下を打ち切り、次の入力列へ状態を残さない。
-                            val cancel = MotionEvent.obtain(event)
-                            try {
-                                cancel.action = MotionEvent.ACTION_CANCEL
-                                runCatching { originalInput.invoke(chain.thisObject, cancel) }
-                                    .onFailure { context.logWarn("純正ジェスチャーの取り消しに失敗しました", it) }
-                            } finally {
-                                cancel.recycle()
+                            if (cancelOriginal) {
+                                val cancel = MotionEvent.obtain(event)
+                                try {
+                                    cancel.action = MotionEvent.ACTION_CANCEL
+                                    runCatching { originalInput.invoke(chain.thisObject, cancel) }
+                                        .onFailure { context.logWarn("純正ジェスチャーの取り消しに失敗しました", it) }
+                                } finally {
+                                    cancel.recycle()
+                                }
                             }
                             true
                         }
@@ -136,10 +178,29 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                                     .none { it is AppWidgetHostView || taskView.isInstance(it) }
                         ) {
                             val rect = iconRect(view, bubble, boundsMethod, iconMethod)
-                            if (!rect.isEmpty)
-                                transition.setRecentsAnimationRunner(
-                                    ParallelLaunchController.createRunner(view, rect)
-                                )
+                            if (!rect.isEmpty) {
+                                if (ParallelLaunchController.hasActiveSession()) {
+                                    ParallelLaunchController.recordPendingLaunch(view, rect)
+                                    context.logInfo(
+                                        "PARALLEL_LAUNCH_SWITCH_DISPATCHED view=${view.javaClass.simpleName} rect=$rect"
+                                    )
+                                } else
+                                    transition.remoteTransition?.let { original ->
+                                        val runner =
+                                            ParallelLaunchController.createRunner(
+                                                view,
+                                                rect,
+                                                ::findIconAt,
+                                            )
+                                        transition.setRecentsAnimationRunner(runner)
+                                        transition.setRemoteTransition(
+                                            ParallelTransitionBridge.wrap(original, runner)
+                                        )
+                                        context.logInfo(
+                                            "PARALLEL_LAUNCH_ATTACHED view=${view.javaClass.simpleName} rect=$rect"
+                                        )
+                                    }
+                            }
                         }
                     }
                     .onFailure { context.logWarn("並列起動を設定できないため純正アニメーションを使用します", it) }
@@ -174,6 +235,10 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             }
             if (!bounds.isEmpty) local.set(bounds)
         }
+        return screenRect(view, local)
+    }
+
+    private fun screenRect(view: View, local: Rect): Rect {
         // 親ビューのスクロール・拡縮とウィンドウの画面上の位置を反映する。
         val matrix = android.graphics.Matrix()
         view.transformMatrixToGlobal(matrix)

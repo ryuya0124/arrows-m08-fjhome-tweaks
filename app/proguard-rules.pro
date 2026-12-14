@@ -54,3 +54,12 @@
     public void onAnimationCanceled(...);
     public void onTasksAppeared(...);
 }
+
+# 実機の遷移スタブ経由で呼ばれる独自トランザクションと純正コールバックを保持する
+-keepclassmembers class * extends android.window.IRemoteTransition$Stub {
+    public boolean onTransact(int, android.os.Parcel, android.os.Parcel, int);
+    public void startAnimation(...);
+    public void mergeAnimation(...);
+    public void takeOverAnimation(...);
+    public void onTransitionConsumed(...);
+}
