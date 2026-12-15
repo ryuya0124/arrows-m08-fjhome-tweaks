@@ -223,12 +223,12 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                         if (matches) sessions.remove(token)
                         matches
                     }
-                    rollback.normalize(controllerObj, toHome, owned) { moved, remaining ->
+                    rollback.normalize(controllerObj, toHome, owned) { mode, moved, remaining ->
                         context.logInfo(
-                            "PARALLEL_FINISH_ROLLBACK_NORMALIZED moved=$moved remaining=$remaining"
+                            "PARALLEL_FINISH_ROLLBACK_NORMALIZED mode=$mode moved=$moved remaining=$remaining"
                         )
                     }
-                }.onFailure { context.logWarn("並列起動のホーム復帰を調整できませんでした", it) }
+                }.onFailure { context.logWarn("並列起動の終了処理を調整できませんでした", it) }
             }
             chain.proceed()
         }

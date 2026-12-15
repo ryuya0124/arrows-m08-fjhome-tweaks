@@ -34,6 +34,55 @@ class SystemUiParallelAnimTest {
         }
     }
 
+    private class TaskState(val mTaskInfo: TaskKind, val mToken: Any = Any())
+
+    private class WithoutClosingTasks {
+        val mStartApp = true
+        var mWillFinishToHome = false
+        var mState = 1
+        var mOpeningSeparateHome = true
+        val mOpeningTasks = arrayListOf(TaskState(TaskKind.HOME))
+        val mPausingTasks = arrayListOf(TaskState(TaskKind.APP))
+    }
+
+    private class WithoutSeparateHome {
+        val mStartApp = true
+        var mWillFinishToHome = true
+        var mState = 1
+        val mOpeningTasks = arrayListOf<TaskState>()
+        val mPausingTasks = arrayListOf(TaskState(TaskKind.APP))
+        val mClosingTasks = arrayListOf(TaskState(TaskKind.HOME))
+    }
+
+    private fun skipUnsupportedController(controller: Any) {
+        val rollback = RecentsFinishRollback(controller.javaClass, TaskState::class.java) {
+            error("未対応の構成でタスクを参照しました")
+        }
+        rollback.normalize(controller, toHome = false, ownsSession = true) { _, _, _ ->
+            error("未対応の構成で終了処理を変更しました")
+        }
+    }
+
+    @Test fun missingClosingFieldLeavesMergedLaunchUntouched() {
+        val controller = WithoutClosingTasks()
+        skipUnsupportedController(controller)
+        assertEquals(1, controller.mState)
+        assertTrue(controller.mOpeningSeparateHome)
+        assertFalse(controller.mWillFinishToHome)
+        assertEquals(TaskKind.HOME, controller.mOpeningTasks.single().mTaskInfo)
+        assertEquals(TaskKind.APP, controller.mPausingTasks.single().mTaskInfo)
+    }
+
+    @Test fun missingSeparateHomeFieldLeavesCommitUntouched() {
+        val controller = WithoutSeparateHome()
+        skipUnsupportedController(controller)
+        assertEquals(1, controller.mState)
+        assertTrue(controller.mWillFinishToHome)
+        assertTrue(controller.mOpeningTasks.isEmpty())
+        assertEquals(TaskKind.APP, controller.mPausingTasks.single().mTaskInfo)
+        assertEquals(TaskKind.HOME, controller.mClosingTasks.single().mTaskInfo)
+    }
+
     private fun mixed(vararg changes: Pair<Int, TaskKind>) =
         hasMixedClosingTasks(changes.asList(), { it.first }, { it.second })
 
