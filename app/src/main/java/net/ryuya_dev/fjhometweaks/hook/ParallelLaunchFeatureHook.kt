@@ -1,5 +1,6 @@
 package net.ryuya_dev.fjhometweaks.hook
 
+import android.animation.Animator
 import android.app.Activity
 import android.app.ActivityOptions
 import android.appwidget.AppWidgetHostView
@@ -284,6 +285,35 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             field("STATE_GESTURE_CANCELLED").getInt(null) or
                 field("STATE_HANDLER_INVALIDATED").getInt(null)
 
+        val createNativeAnimator = runCatching {
+            val container = field("mContainer")
+            val launcher = context.classLoader.loadClass("com.android.launcher3.uioverrides.QuickstepLauncher")
+            val manager = context.classLoader.loadClass("com.android.launcher3.QuickstepTransitionManager")
+            val getManager = launcher.getMethod("getAppTransitionManager")
+            val targetArray = Array<RemoteAnimationTarget>::class.java
+            val getOpening = manager.getDeclaredMethod(
+                "getOpeningWindowAnimators",
+                View::class.java,
+                targetArray,
+                targetArray,
+                targetArray,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            fun create(handler: Any, view: View, opening: RemoteAnimationTarget): Animator? {
+                if (!view.isAttachedToWindow) return null
+                val transitionManager = getManager.invoke(container.get(handler))
+                return getOpening.invoke(
+                    transitionManager,
+                    view,
+                    arrayOf(opening),
+                    emptyArray<RemoteAnimationTarget>(),
+                    emptyArray<RemoteAnimationTarget>(),
+                    false,
+                ) as? Animator
+            }
+            ::create
+        }.onFailure { context.logWarn("純正の起動アニメーターを解決できませんでした", it) }.getOrNull()
+
         val appeared =
             type.getMethod(
                 "onTasksAppeared",
@@ -343,6 +373,9 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                             topTask.invoke(gestureState) as Int,
                             targets,
                             chain.args[1] as TransitionInfo?,
+                            createNativeAnimator = { view, opening ->
+                                createNativeAnimator?.invoke(handler, view, opening)
+                            },
                         ) {
                             runCatching { finishApp.invoke(handler, invalidate) }
                                 .onFailure { context.logWarn("純正のアプリ切り替え終了処理に失敗しました", it) }

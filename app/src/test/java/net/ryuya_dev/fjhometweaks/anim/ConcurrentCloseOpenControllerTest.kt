@@ -12,7 +12,55 @@ class ConcurrentCloseOpenControllerTest {
 
     private data class Task(val id: Int, val icon: String)
 
-    private val state = ConcurrentCloseOpenState<String, ConcurrentOpenTasks<Task>>()
+    private class FakeAnimation(
+        val reversible: Boolean = true,
+        val completeOnReverse: Boolean = false,
+        override val openingFraction: Float? = 0.5f,
+    ) : ConcurrentOpeningAnimation {
+        val events = mutableListOf<String>()
+        private lateinit var ended: (Boolean) -> Unit
+
+        override fun start(layer: Int, ended: (Boolean) -> Unit) {
+            events += "start $layer"
+            this.ended = ended
+        }
+
+        override fun reverse(startFraction: Float): Boolean {
+            assertEquals(openingFraction, startFraction)
+            events += "reverse"
+            if (completeOnReverse) complete()
+            return reversible
+        }
+
+        override fun hide() { events += "hide" }
+
+        override fun cancel() {
+            events += "cancel"
+            ended(true)
+        }
+
+        override fun end() {
+            events += "end"
+            complete()
+        }
+
+        fun complete() = ended(false)
+    }
+
+    private inner class TestSession(var opening: Task) {
+        val playback = ConcurrentOpeningPlayback(::finish)
+        fun finish() {
+            if (state.detach(this)) {
+                playback.stop(finishOpening = true)
+                finishes++
+            }
+        }
+    }
+
+    private var finishes = 0
+    private var previousFraction: Float? = null
+    private val fallbackLayers = mutableListOf<Int>()
+    private val state = ConcurrentCloseOpenState<String, TestSession>()
     private val handler = Handler(1)
     private val other = Handler(1)
     private val closingId = 7
@@ -21,14 +69,58 @@ class ConcurrentCloseOpenControllerTest {
         id: Int,
         now: Long = 0L,
         owner: Handler = handler,
-    ): ConcurrentOpenTasks<Task>? {
+        animation: FakeAnimation? = FakeAnimation(),
+    ): TestSession? {
         if (!state.acceptsTask(id, closingId, state.active?.opening?.id)) return null
-        return state.claim(
+        val session = state.claim(
             owner,
             now,
-            start = { ConcurrentOpenTasks(Task(id, it)) },
-            switch = { session, icon -> session.switchTo(Task(id, icon ?: session.opening.icon)) },
-        )
+            start = { TestSession(Task(id, it)) },
+            switch = { active, icon -> active.opening = Task(id, icon ?: active.opening.icon) },
+        ) ?: return null
+        session.playback.start(animation, { _, _, fraction -> previousFraction = fraction }, fallbackLayers::add)
+        return session
+    }
+
+    @Test
+    fun reverseOpenFractionPreservesSwitchPositionAndReachesIcon() {
+        for (start in listOf(0.006f, 0.25f, 0.7f, 1f)) {
+            assertEquals(start, reverseOpenFraction(start, start), 0f)
+            assertEquals(start * 0.125f, reverseOpenFraction(start / 2f, start), 0f)
+            assertEquals(0f, reverseOpenFraction(0f, start), 0f)
+        }
+    }
+
+    @Test
+    fun reverseOpenFractionClampsOutsideRangeAndHandlesNonPositiveStart() {
+        assertEquals(0.4f, reverseOpenFraction(1f, 0.4f), 0f)
+        assertEquals(0f, reverseOpenFraction(-1f, 0.4f), 0f)
+        assertEquals(0f, reverseOpenFraction(0.5f, 0f), 0f)
+        assertEquals(0f, reverseOpenFraction(0.5f, -0.4f), 0f)
+    }
+
+    @Test
+    fun reverseOpenDurationScalesWithSwitchPositionAndClampsOutsideRange() {
+        assertEquals(160L, reverseOpenDurationMs(-0.5f))
+        assertEquals(160L, reverseOpenDurationMs(0f))
+        assertEquals(197L, reverseOpenDurationMs(0.31f))
+        assertEquals(220L, reverseOpenDurationMs(0.5f))
+        assertEquals(280L, reverseOpenDurationMs(1f))
+        assertEquals(280L, reverseOpenDurationMs(1.5f))
+    }
+
+    @Test
+    fun switchAtIconThresholdHidesAndCancelsWithoutReversing() {
+        state.record(0) { "B" }
+        val b = FakeAnimation(openingFraction = 0.005f)
+        appear(8, animation = b)
+        val c = FakeAnimation(openingFraction = 0.006f)
+        appear(9, animation = c)
+        assertEquals(0.005f, previousFraction)
+        assertEquals(listOf("start 1000", "hide", "cancel"), b.events)
+        appear(10)
+        assertEquals(0.006f, previousFraction)
+        assertEquals(listOf("start 1001", "reverse"), c.events)
     }
 
     @Test
@@ -104,10 +196,8 @@ class ConcurrentCloseOpenControllerTest {
         assertNull(appear(9, 10, other))
         assertNull(appear(8, 10))
         assertSame(session, appear(9, 10))
-        assertEquals(listOf(Task(8, "B")), session.exitingTasks)
         assertEquals(Task(9, "C"), session.opening)
         assertSame(session, appear(10, 20))
-        assertEquals(listOf(Task(8, "B"), Task(9, "C")), session.exitingTasks)
         assertEquals(Task(10, "C"), session.opening)
     }
 
@@ -151,6 +241,134 @@ class ConcurrentCloseOpenControllerTest {
         assertFalse(state.detach(session))
         state.record(10) { "C" }
         assertNull(appear(9, 10))
+    }
+
+    @Test
+    fun nativeCompletionFinishesLatestTaskOnce() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val session = appear(8, animation = b)!!
+        assertEquals(listOf("start 1000"), b.events)
+        assertEquals(0, finishes)
+        b.complete()
+        b.complete()
+        session.finish()
+        assertEquals(1, finishes)
+        assertFalse(state.isTracking(handler))
+    }
+
+    @Test
+    fun switchReversesPreviousAndOnlyLatestCompletionFinishes() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val c = FakeAnimation()
+        appear(8, animation = b)
+        state.record(10) { "C" }
+        appear(9, 10, animation = c)
+        assertEquals(listOf("start 1000", "reverse"), b.events)
+        assertEquals(listOf("start 1001"), c.events)
+        b.complete()
+        assertEquals("hide", b.events.last())
+        assertEquals(0, finishes)
+        c.complete()
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun latestCompletionCancelsEveryUnfinishedExit() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val c = FakeAnimation()
+        val d = FakeAnimation()
+        appear(8, animation = b)
+        appear(9, animation = c)
+        appear(10, animation = d)
+        assertEquals(listOf("start 1002"), d.events)
+        d.complete()
+        assertEquals(listOf("start 1000", "reverse", "hide", "cancel"), b.events)
+        assertEquals(listOf("start 1001", "reverse", "hide", "cancel"), c.events)
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun synchronousReverseCompletionCannotFinishNewOpening() {
+        state.record(0) { "B" }
+        val b = FakeAnimation(completeOnReverse = true)
+        val c = FakeAnimation()
+        appear(8, animation = b)
+        appear(9, animation = c)
+        assertEquals(listOf("start 1000", "reverse", "hide"), b.events)
+        assertEquals(0, finishes)
+        c.complete()
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun failedReverseHidesAndCancelsPrevious() {
+        state.record(0) { "B" }
+        val b = FakeAnimation(reversible = false)
+        val c = FakeAnimation()
+        appear(8, animation = b)
+        appear(9, animation = c)
+        assertEquals(listOf("start 1000", "reverse", "hide", "cancel"), b.events)
+        assertEquals(0, finishes)
+        c.complete()
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun externalEndCancelsAllWithoutFinishingToApp() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val c = FakeAnimation()
+        appear(8, animation = b)
+        appear(9, animation = c)
+        state.onHandlerEnded(handler) { it.playback.stop(finishOpening = false) }
+        assertEquals(listOf("start 1000", "reverse", "hide", "cancel"), b.events)
+        assertEquals(listOf("start 1001", "cancel"), c.events)
+        c.complete()
+        assertEquals(0, finishes)
+    }
+
+    @Test
+    fun retireEndsLatestAndCancelsExitBeforeFinishing() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val c = FakeAnimation()
+        appear(8, animation = b)
+        val session = appear(9, animation = c)!!
+        state.retire { it.finish() }
+        session.finish()
+        assertEquals(listOf("start 1000", "reverse", "hide", "cancel"), b.events)
+        assertEquals(listOf("start 1001", "end"), c.events)
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun cancelledOpeningWaitsForWatchdog() {
+        state.record(0) { "B" }
+        val b = FakeAnimation()
+        val session = appear(8, animation = b)!!
+        b.cancel()
+        assertEquals(0, finishes)
+        session.finish()
+        assertEquals(listOf("start 1000", "cancel"), b.events)
+        assertEquals(1, finishes)
+    }
+
+    @Test
+    fun missingNativeAnimatorShowsFallbackAndReleasesPrevious() {
+        state.record(0) { "B" }
+        appear(8, animation = null)
+        assertEquals(listOf(1000), fallbackLayers)
+        assertEquals(1, finishes)
+        state.record(10) { "C" }
+        val c = FakeAnimation()
+        appear(9, 10, animation = c)
+        appear(10, 10, animation = null)
+        assertEquals(listOf(1000, 1001), fallbackLayers)
+        assertEquals(listOf("start 1000", "reverse", "hide", "cancel"), c.events)
+        assertEquals(2, finishes)
     }
 
     @Test

@@ -1,32 +1,30 @@
 package net.ryuya_dev.fjhometweaks.anim
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ValueAnimator
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.RemoteAnimationTarget
-import android.view.RoundedCorner
 import android.view.SurfaceControl
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.window.TransitionInfo
 import java.lang.ref.WeakReference
+import java.util.Locale
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 
 /** ホームへ閉じる純正アニメーションと並行して、新しく現れたアプリだけを描画する。 */
 internal object ConcurrentCloseOpenController {
-    private const val EXIT_DURATION_MS = 280L
     private const val WATCHDOG_MS = 4000L
     private val main = Handler(Looper.getMainLooper())
     private val state = ConcurrentCloseOpenState<Icon, Session>()
 
-    private class Icon(val view: View, val rect: Rect) {
-        val windowRadius =
-            view.rootWindowInsets
-                ?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-                ?.radius
-                ?.toFloat() ?: 32f * view.resources.displayMetrics.density
-    }
+    private class Icon(val view: View, val rect: Rect)
 
     fun recordPendingLaunch(view: View, iconRect: Rect) {
         if (Looper.myLooper() != main.looper) return
@@ -53,6 +51,7 @@ internal object ConcurrentCloseOpenController {
         closingTaskId: Int,
         targets: Array<RemoteAnimationTarget>,
         transitionInfo: TransitionInfo?,
+        createNativeAnimator: (View, RemoteAnimationTarget) -> Animator?,
         finishToApp: () -> Unit,
     ): Boolean {
         if (Looper.myLooper() != main.looper) return false
@@ -64,7 +63,7 @@ internal object ConcurrentCloseOpenController {
                     state.acceptsTask(
                         it.taskId,
                         closingTaskId,
-                        previous?.tasks?.opening?.target?.taskId,
+                        previous?.openingId,
                     ) &&
                     !isHome(it)
             } ?: return false
@@ -73,38 +72,51 @@ internal object ConcurrentCloseOpenController {
             state.claim(
                 handler,
                 now,
-                start = { Session(Task(opening, it), finishToApp) },
-                switch = { active, icon ->
-                    val old = active.tasks.opening
-                    old.exitStarted = now
-                    old.icon.view.alpha = 1f
-                    active.tasks.switchTo(Task(opening, icon ?: old.icon))
-                },
+                start = { Session(it, finishToApp) },
+                switch = { active, icon -> if (icon != null) active.icon = icon },
             ) ?: return false
 
         // ここから先は純正へ引数を戻さず、描画に失敗しても終了通知を一度だけ送る。
+        session.openingId = opening.taskId
         runCatching {
-                collectLaunchSurfaces(session.surfaces, targets)
-                transitionInfo?.releaseAllSurfaces()
-                val rect = session.tasks.opening.icon.rect
-                Log.i(
-                    TweaksConfig.LOG_TAG,
-                    if (previous == null)
-                        "CONCURRENT_CLOSE_OPEN_START task=${opening.taskId} closingTask=$closingTaskId rect=$rect"
-                    else "CONCURRENT_CLOSE_OPEN_SWITCH task=${opening.taskId} rect=$rect",
-                )
-                if (previous == null) main.postDelayed(session.watchdog, WATCHDOG_MS)
-                session.animator.startOpen()
-            }
-            .onFailure {
-                Log.w(TweaksConfig.LOG_TAG, "同時起動を開始できなかったため遷移を終了します", it)
-                session.finish()
-            }
+            if (previous == null) main.postDelayed(session.watchdog, WATCHDOG_MS)
+            val animator = runCatching { createNativeAnimator(session.icon.view, opening) }
+                .onFailure { Log.w(TweaksConfig.LOG_TAG, "純正の起動アニメーターを生成できませんでした", it) }
+                .getOrNull()
+            session.collectSurfaces(targets, opening, animator != null)
+            safely("遷移情報のサーフェスを解放できませんでした") { transitionInfo?.releaseAllSurfaces() }
+            session.playback.start(
+                animator?.let { NativeTask(it, opening.leash) },
+                onStart = { layer, reversed, previousFraction ->
+                    val message = when {
+                        animator == null ->
+                            "CONCURRENT_CLOSE_OPEN_FALLBACK_START task=${opening.taskId} layer=$layer rect=${session.icon.rect}"
+                        previous == null ->
+                            "CONCURRENT_CLOSE_OPEN_NATIVE_START task=${opening.taskId} closingTask=$closingTaskId layer=$layer"
+                        else -> {
+                            val fraction = previousFraction?.let { "%.2f".format(Locale.ROOT, it) } ?: "unknown"
+                            "CONCURRENT_CLOSE_OPEN_NATIVE_SWITCH task=${opening.taskId} layer=$layer reversedPrev=$reversed prevFraction=$fraction"
+                        }
+                    }
+                    Log.i(TweaksConfig.LOG_TAG, message)
+                },
+                showFallback = { layer ->
+                    // 純正の生成に失敗したときも、新しいアプリを前面に表示して終了する。
+                    SurfaceControl.Transaction().use {
+                        it.setLayer(opening.leash, layer).setAlpha(opening.leash, 1f)
+                            .setVisibility(opening.leash, true).apply()
+                    }
+                },
+            )
+        }.onFailure {
+            Log.w(TweaksConfig.LOG_TAG, "同時起動を開始できなかったため遷移を終了します", it)
+            session.finish()
+        }
         return true
     }
 
     fun onHandlerEnded(handler: Any) {
-        val end = Runnable { state.onHandlerEnded(handler, Session::cleanup) }
+        val end = Runnable { state.onHandlerEnded(handler) { it.cleanup() } }
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
@@ -113,104 +125,149 @@ internal object ConcurrentCloseOpenController {
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
-    private class Task(val target: RemoteAnimationTarget, val icon: Icon) {
-        var progress = 0f
-        var exitStarted = 0L
+    private inline fun safely(message: String, action: () -> Unit) {
+        runCatching(action).onFailure { Log.w(TweaksConfig.LOG_TAG, message, it) }
     }
 
-    private class Session(first: Task, val finishToApp: () -> Unit) {
-        val tasks = ConcurrentOpenTasks(first)
-        val surfaces = mutableSetOf<SurfaceControl>()
-        private val frame = LaunchFrame()
-        val watchdog = Runnable { finish() }
-        val animator =
-            SpringProgressAnimator(
-                render = { p, _, _ ->
-                    runCatching { render(p) }
-                        .onFailure {
-                            Log.w(TweaksConfig.LOG_TAG, "同時起動の描画に失敗しました", it)
-                            finish()
-                        }
-                },
-                settled = { finish() },
-            )
-        private val transaction = SurfaceControl.Transaction()
+    private class NativeTask(
+        private val animator: Animator,
+        private val leash: SurfaceControl,
+    ) : ConcurrentOpeningAnimation {
+        private var reverseDriver: ValueAnimator? = null
+        private val valueAnimator: ValueAnimator?
+            get() = when (animator) {
+                is AnimatorSet -> animator.childAnimations.firstOrNull() as? ValueAnimator
+                else -> animator as? ValueAnimator
+            }
 
-        private fun draw(task: Task, p: Float, alpha: Float, layer: Int) {
-            val rect = task.icon.rect
-            frame.open(rect, task.target.screenSpaceBounds, p, 0f, 0f, false)
-            val corner = lerp(minOf(rect.width(), rect.height()) * 0.5f, task.icon.windowRadius, p)
-            transaction.drawTask(task.target, frame, corner, alpha, layer)
+        override val openingFraction: Float?
+            get() = valueAnimator?.animatedFraction?.coerceIn(0f, 1f)
+
+        override fun start(layer: Int, ended: (Boolean) -> Unit) {
+            animator.addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    animation.removeListener(this)
+                    ended(cancelled)
+                }
+            })
+            // マージ直後のタスクは非表示なので、純正の初回描画までは透明のまま前面に置く。
+            SurfaceControl.Transaction().use {
+                it.setLayer(leash, layer).setAlpha(leash, 0f).setVisibility(leash, true).apply()
+            }
+            animator.start()
         }
 
-        private fun render(p: Float, finishing: Boolean = false) {
-            val now = SystemClock.uptimeMillis()
-            val opening = tasks.opening
-            val exits = tasks.exitingTasks.iterator()
-            while (exits.hasNext()) {
-                val old = exits.next()
-                val leash = old.target.leash
-                val elapsed = (now - old.exitStarted).toFloat() / EXIT_DURATION_MS
-                if (
-                    !leash.isValid ||
-                        finishing ||
-                        elapsed >= 1f ||
-                        old.target.taskId == opening.target.taskId
-                ) {
-                    if (leash.isValid) transaction.setAlpha(leash, 0f).setVisibility(leash, false)
-                    exits.remove()
-                } else {
-                    val remaining = (1f - elapsed) * (1f - elapsed)
-                    draw(
-                        old,
-                        old.progress * remaining,
-                        smoothstep(0.01f, 0.14f, old.progress) * remaining,
-                        999,
-                    )
+        override fun reverse(startFraction: Float): Boolean {
+            val child = valueAnimator ?: return false
+            if (!animator.isRunning || reverseDriver != null) return false
+            return runCatching {
+                // 純正の描画先を保持し、切替時の位置から子アニメーターの進行度を直接戻す。
+                animator.pause()
+                val driver = ValueAnimator.ofFloat(startFraction, 0f)
+                driver.duration = reverseOpenDurationMs(startFraction)
+                driver.interpolator = LinearInterpolator()
+                driver.addUpdateListener {
+                    val mapped = reverseOpenFraction(it.animatedValue as Float, startFraction)
+                    child.setCurrentFraction(mapped)
                 }
+                driver.addListener(object : AnimatorListenerAdapter() {
+                    private var driverCancelled = false
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        driverCancelled = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        animation.removeListener(this)
+                        driver.removeAllUpdateListeners()
+                        if (reverseDriver === animation) reverseDriver = null
+                        if (!driverCancelled) {
+                            // 純正の終了処理がサーフェスを解放する前にタスクを非表示にする。
+                            hide()
+                            safely("純正の起動アニメーターを取り消せませんでした") { animator.cancel() }
+                        }
+                    }
+                })
+                reverseDriver = driver
+                driver.start()
+            }.onFailure {
+                Log.w(TweaksConfig.LOG_TAG, "純正の起動アニメーターを逆再生できませんでした", it)
+                stopReverseDriver()
+            }.isSuccess
+        }
+
+        private fun stopReverseDriver() {
+            val driver = reverseDriver ?: return
+            reverseDriver = null
+            safely("逆再生用のアニメーターを取り消せませんでした") { driver.cancel() }
+        }
+
+        override fun hide() = safely("退出タスクを非表示にできませんでした") {
+            if (leash.isValid) SurfaceControl.Transaction().use {
+                it.setAlpha(leash, 0f).setVisibility(leash, false).apply()
             }
-            if (opening.target.leash.isValid) {
-                draw(opening, p, smoothstep(0.01f, 0.14f, p), 1000)
-            } else if (!finishing) {
-                error("開くタスクのサーフェスが無効になりました")
+        }
+
+        override fun end() {
+            stopReverseDriver()
+            safely("純正の起動アニメーターを完了できませんでした") { animator.end() }
+        }
+
+        override fun cancel() {
+            stopReverseDriver()
+            safely("純正の起動アニメーターを取り消せませんでした") { animator.cancel() }
+        }
+    }
+
+    private class Session(var icon: Icon, val finishToApp: () -> Unit) {
+        var openingId = -1
+        val playback = ConcurrentOpeningPlayback(::finish)
+        val watchdog = Runnable { finish() }
+        private val surfaces = mutableSetOf<SurfaceControl>()
+        private val nativeSurfaces = mutableSetOf<SurfaceControl>()
+
+        fun collectSurfaces(
+            targets: Array<RemoteAnimationTarget>,
+            opening: RemoteAnimationTarget,
+            native: Boolean,
+        ) {
+            if (native) {
+                // 純正に渡した参照は、後の通知に剰余ターゲットとして現れても手動解放しない。
+                nativeSurfaces.add(opening.leash)
+                opening.startLeash?.let(nativeSurfaces::add)
+                surfaces.removeAll(nativeSurfaces)
             }
-            transaction.apply()
-            opening.progress = p
-            opening.icon.view.alpha = 1f - smoothstep(0f, 0.14f, p)
+            for (target in targets) {
+                if (target.leash !in nativeSurfaces) surfaces.add(target.leash)
+                target.startLeash?.let { if (it !in nativeSurfaces) surfaces.add(it) }
+            }
         }
 
         fun finish() {
             if (!state.detach(this)) return
             try {
-                runCatching { render(1f, finishing = true) }
-                    .onFailure { Log.w(TweaksConfig.LOG_TAG, "同時起動の最終描画に失敗しました", it) }
+                cleanup(finishOpening = true)
             } finally {
-                try {
-                    cleanup()
-                } finally {
-                    Log.i(
-                        TweaksConfig.LOG_TAG,
-                        "CONCURRENT_CLOSE_OPEN_FINISH task=${tasks.opening.target.taskId}",
-                    )
-                    finishToApp()
-                }
+                Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_FINISH task=$openingId")
+                finishToApp()
             }
         }
 
-        fun cleanup() {
+        fun cleanup(finishOpening: Boolean = false) {
             main.removeCallbacks(watchdog)
-            runCatching { animator.stop() }
-                .onFailure { Log.w(TweaksConfig.LOG_TAG, "バネを停止できませんでした", it) }
-            runCatching { tasks.opening.icon.view.alpha = 1f }
-                .onFailure { Log.w(TweaksConfig.LOG_TAG, "アイコンの表示を復元できませんでした", it) }
-            tasks.exitingTasks.clear()
-            runCatching { transaction.close() }
-                .onFailure { Log.w(TweaksConfig.LOG_TAG, "描画トランザクションを閉じられませんでした", it) }
-            for (surface in surfaces) {
-                runCatching { surface.release() }
-                    .onFailure { Log.w(TweaksConfig.LOG_TAG, "サーフェスを解放できませんでした", it) }
+            try {
+                playback.stop(finishOpening)
+            } finally {
+                for (surface in surfaces) safely("サーフェスを解放できませんでした") { surface.release() }
+                surfaces.clear()
+                nativeSurfaces.clear()
             }
-            surfaces.clear()
         }
     }
 }
