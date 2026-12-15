@@ -1,6 +1,5 @@
 package net.ryuya_dev.fjhometweaks.anim
 
-import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,16 +8,24 @@ import org.junit.Test
 class LaunchFrameTest {
     @Test
     fun standardAddItemActivityIsNeverHome() {
-        val component = "${TweaksConfig.TARGET_PACKAGE}/.AddItemActivity"
-        for (rollback in listOf(false, true)) {
-            assertFalse(component, matchesHomeType(1, rollback) { error("通常タスクでカテゴリを参照しました") })
-            assertFalse(matchesHomeType(4, rollback) { true })
-            assertTrue(matchesHomeType(2, rollback) { false })
-            assertEquals(rollback, matchesHomeType(3, rollback) { true })
-            for (unknown in listOf(0, null)) {
-                assertTrue(matchesHomeType(unknown, rollback) { true })
-                assertFalse(matchesHomeType(unknown, rollback) { false })
-            }
+        assertEquals(TaskKind.APP, classifyTask(1, null) { error("通常タスクでカテゴリを参照しました") })
+        assertEquals(TaskKind.UNKNOWN, classifyTask(4, null) { true })
+        assertEquals(TaskKind.HOME, classifyTask(2, null) { false })
+        assertEquals(TaskKind.RECENTS, classifyTask(3, null) { true })
+        for (unknown in listOf(0, null)) {
+            assertEquals(TaskKind.HOME, classifyTask(unknown, null) { true })
+            assertEquals(TaskKind.UNKNOWN, classifyTask(unknown, null) { false })
+            assertEquals(TaskKind.HOME, classifyTask(unknown, 2) { false })
+            assertEquals(TaskKind.RECENTS, classifyTask(unknown, 3) { false })
+            assertEquals(TaskKind.APP, classifyTask(unknown, 1) { false })
+        }
+    }
+
+    @Test fun inconsistentTargetsNeverBecomeApps() {
+        assertEquals(TaskKind.UNKNOWN, classifyTask(null, 1) { true })
+        for (type in listOf(2, 3, 4, 99)) {
+            assertEquals(TaskKind.UNKNOWN, classifyTask(type, 1) { false })
+            assertEquals(TaskKind.UNKNOWN, classifyTask(1, type) { false })
         }
     }
 

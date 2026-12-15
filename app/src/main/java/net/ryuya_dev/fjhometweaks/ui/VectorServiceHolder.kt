@@ -1,5 +1,7 @@
 package net.ryuya_dev.fjhometweaks.ui
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -8,116 +10,153 @@ import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.HotReloadResult
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
+import net.ryuya_dev.fjhometweaks.guard.VectorSafetyGate
+import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 
-/**
- * Vector（libxposed service）から提供される [XposedService] をアプリ全体で保持・配信し、
- * モジュール更新後に STALE 状態の対象プロセス を検知した場合は自動でホットリロードを発動するホルダー。
- */
-object VectorServiceHolder {
-    /** XposedService の接続状態変化または自動ホットリロード完了を受け取るリスナー。 */
+/** 管理画面を開いている間だけ検査を行い、設定取得・再読込・書き込みを直列化する。 */
+internal object VectorServiceHolder {
+    data class Snapshot(
+        val framework: String,
+        val version: String,
+        val api: Int,
+        val scope: List<String>,
+        val targets: List<HookedTarget>?,
+        val preferences: Map<String, *>?,
+    )
+
     fun interface Listener {
-        fun onServiceStateChanged(service: XposedService?)
+        fun render(snapshot: Snapshot?, result: VectorDiagnostics.Result?)
     }
 
     private val initialized = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val listeners = CopyOnWriteArraySet<Listener>()
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "FjHomeTweaks-Vector") }
+    private val generation = AtomicLong()
+    /** 強制更新で無視できるのは過去の試行記録だけ。直列ワーカー上で判定と予約をまとめる。 */
+    internal class ReloadAttempts {
+        private val attempted = mutableSetOf<String>()
 
-    /** 同一プロセス・同一旧バージョンへの重複自動ホットリロードを防ぐ試行記録 */
-    private val attemptedAutoReloadKeys = ConcurrentHashMap.newKeySet<String>()
+        fun reserve(key: String, state: VectorSafetyState, force: Boolean): Boolean {
+            if (!VectorSafetyGate.allowRequest(state, force, key in attempted)) return false
+            attempted.add(key)
+            return true
+        }
 
+        fun failed(key: String) {
+            attempted.remove(key)
+        }
+    }
+
+    private val attempts = ReloadAttempts()
     @Volatile private var currentService: XposedService? = null
+    @Volatile private var screen: Screen? = null
+    private class Screen(val context: Context, val listener: Listener)
 
-    /** XposedServiceHelper にグローバルリスナーを登録する（複数回呼んでも 1 回のみ実行）。 */
     fun initialize() {
         if (!initialized.compareAndSet(false, true)) return
         XposedServiceHelper.registerListener(
             object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
                     currentService = service
-                    triggerAutoHotReloadIfStale(service)
-                    notifyListeners(service)
+                    triggerAutoHotReloadIfStale()
                 }
 
                 override fun onServiceDied(service: XposedService) {
-                    if (currentService === service) {
-                        currentService = null
-                    }
-                    notifyListeners(null)
+                    if (currentService !== service) return
+                    currentService = null
+                    triggerAutoHotReloadIfStale()
                 }
             },
         )
     }
 
-    /** 現在接続中の [XposedService] を返す（未接続時は null）。 */
-    fun getService(): XposedService? = currentService
-
-    /** 接続状態リスナーを登録し、現在の状態を即時通知する。 */
-    fun addListener(listener: Listener) {
-        listeners += listener
-        listener.onServiceStateChanged(currentService)
+    fun attach(context: Context, listener: Listener) {
+        screen = Screen(context.applicationContext, listener)
+        triggerAutoHotReloadIfStale()
     }
 
-    /** 接続状態リスナーを解除する。 */
-    fun removeListener(listener: Listener) {
-        listeners -= listener
+    fun detach(listener: Listener) {
+        if (screen?.listener === listener) screen = null
     }
 
-    /**
-     * 稼働中の対象プロセスが旧バージョン（STALE）であれば、自動でホットリロードを発動する。
-     * `module.prop` の `autoHotReload=true` による Vector デーモン側の自動実行に加えて、
-     * 更新直後やサービス再接続時にも取りこぼしなく無停止更新を補完する。
-     */
-    fun triggerAutoHotReloadIfStale(
-        service: XposedService? = currentService,
-        force: Boolean = false,
+    private fun snapshot(service: XposedService?): Snapshot? = runCatching {
+        service ?: return null
+        Snapshot(
+            service.frameworkName, service.frameworkVersion, service.apiVersion, service.scope,
+            runCatching { service.runningTargets }.getOrNull(),
+            runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP).all }.getOrNull(),
+        )
+    }.getOrNull()
+
+    fun triggerAutoHotReloadIfStale(force: Boolean = false) = inspect(force, null, null)
+
+    fun edit(action: (SharedPreferences) -> Unit, complete: (Boolean) -> Unit) =
+        inspect(false, action, complete)
+
+    private fun inspect(
+        force: Boolean,
+        action: ((SharedPreferences) -> Unit)?,
+        complete: ((Boolean) -> Unit)?,
     ) {
-        if (force) attemptedAutoReloadKeys.clear()
-        val activeService = service ?: return
-        val targets = runCatching { activeService.runningTargets }.getOrNull() ?: return
-        for (target in targets) {
-            if (target.processName.substringBefore(':') !in TweaksConfig.scopePackages) continue
-            val isStale =
-                target.state == HookedTarget.State.STALE ||
-                    (target.state != HookedTarget.State.RELOADING &&
-                        target.loadedVersionCode != BuildConfig.VERSION_CODE.toLong())
-            if (!isStale) continue
-
-            val attemptKey = "${target.pid}:${target.loadedVersionCode}->${BuildConfig.VERSION_CODE}"
-            if (!attemptedAutoReloadKeys.add(attemptKey)) continue
-
-            runCatching {
-                    activeService.hotReloadModule(target, Bundle()) { _, result ->
-                        val status = result?.status() ?: HotReloadResult.Status.FAILED
-                        Log.i(
-                            TweaksConfig.LOG_TAG,
-                            "AUTO_HOT_RELOAD pid=${target.pid} status=$status msg=${result?.message().orEmpty()}",
-                        )
-                        if (status == HotReloadResult.Status.SUCCEEDED) {
-                            mainHandler.postDelayed({ notifyListeners(currentService) }, 500L)
-                        } else {
-                            attemptedAutoReloadKeys.remove(attemptKey)
-                            notifyListeners(currentService)
+        // APK 置換や接続通知だけでは root を起動せず、次の画面表示で改めて確認する。
+        val owner = screen ?: return
+        val service = currentService
+        val request = generation.incrementAndGet()
+        fun active() = screen === owner && currentService === service && generation.get() == request
+        mainHandler.post { if (active()) owner.listener.render(null, null) }
+        worker.execute {
+            if (!active()) return@execute
+            val before = snapshot(service)
+            val result = runCatching { VectorDiagnostics.inspect(owner.context, service) }
+                .getOrElse { VectorDiagnostics.Result(VectorSafetyState.UNKNOWN) }
+            if (!active()) return@execute
+            var success = false
+            if (service != null && result.state.allowsOperations) {
+                if (action != null) {
+                    success = runCatching {
+                        action(service.getRemotePreferences(TweaksConfig.PREFS_GROUP))
+                    }.isSuccess
+                } else {
+                    for (target in before?.targets.orEmpty()) {
+                        if (!active()) break
+                        if (target.processName.substringBefore(':') !in TweaksConfig.scopePackages) continue
+                        if (target.state == HookedTarget.State.RELOADING) continue
+                        if (target.state != HookedTarget.State.STALE &&
+                            target.loadedVersionCode == BuildConfig.VERSION_CODE.toLong()) continue
+                        val key = "${result.report?.daemon}:${target.pid}:${target.loadedVersionCode}"
+                        if (!attempts.reserve(key, result.state, force)) continue
+                        runCatching {
+                            val extras = Bundle().apply {
+                                putString(VectorSafetyGate.KEY, result.report?.encode())
+                            }
+                            service.hotReloadModule(target, extras) { _, response ->
+                                val status = response?.status() ?: HotReloadResult.Status.FAILED
+                                Log.i(TweaksConfig.LOG_TAG, "AUTO_HOT_RELOAD pid=${target.pid} status=$status")
+                                worker.execute callback@{
+                                    if (status != HotReloadResult.Status.SUCCEEDED) attempts.failed(key)
+                                    if (!active()) return@callback
+                                    val updated = snapshot(service)
+                                    mainHandler.post { if (active()) owner.listener.render(updated, result) }
+                                }
+                            }
+                        }.onFailure {
+                            attempts.failed(key)
+                            Log.w(TweaksConfig.LOG_TAG, "自動再読込の要求に失敗しました", it)
                         }
                     }
                 }
-                .onFailure { error ->
-                    attemptedAutoReloadKeys.remove(attemptKey)
-                    Log.w(TweaksConfig.LOG_TAG, "AUTO_HOT_RELOAD_REQUEST_FAILED", error)
-                    notifyListeners(currentService)
+            }
+            val updated = if (success) snapshot(service) else before
+            mainHandler.post {
+                if (active()) {
+                    owner.listener.render(updated, result)
+                    complete?.invoke(success)
                 }
-        }
-    }
-
-    private fun notifyListeners(service: XposedService?) {
-        mainHandler.post {
-            for (listener in listeners) {
-                listener.onServiceStateChanged(service)
             }
         }
     }

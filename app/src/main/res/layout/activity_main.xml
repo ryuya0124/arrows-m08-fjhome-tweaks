@@ -74,6 +74,17 @@
                         android:layout_marginTop="6dp"
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
+                    <TextView
+                        android:id="@+id/vector_diagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:padding="8dp"
+                        android:accessibilityLiveRegion="assertive"
+                        android:text="@string/vector_checking"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

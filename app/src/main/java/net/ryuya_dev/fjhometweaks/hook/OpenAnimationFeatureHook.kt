@@ -64,6 +64,8 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         val primaryHits =
             bridge.findMethod {
                 matcher {
+                    declaredClass(FALLBACK_TRANSITION_MANAGER_CLASS)
+                    paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
                     addEqString("QuickstepLaunch")
                     addInvoke {
                         declaredClass(ActivityOptions::class.java)
@@ -82,6 +84,8 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             val fallbackHits =
                 bridge.findMethod {
                     matcher {
+                        declaredClass(FALLBACK_TRANSITION_MANAGER_CLASS)
+                        paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
                         addInvoke {
                             declaredClass(ActivityOptions::class.java)
                             name("makeRemoteAnimation")
@@ -143,7 +147,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
 
         // getActivityLaunchOptions 実行中に生成される RemoteAnimation 版 ActivityOptions を捕捉
         for (makeRemoteMethod in makeRemoteMethods) {
-            handles += context.xposed.hook(makeRemoteMethod).intercept { chain ->
+            handles += context.intercept(makeRemoteMethod) { chain ->
                 val result = chain.proceed()
                 val state = captureState.get()
                 if (state != null && state.depth > 0 && result is ActivityOptions) {
@@ -154,7 +158,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         }
 
         // ClipReveal へ差し替えられた戻り値を、捕捉済みの RemoteAnimation 版へ安全に差し戻す
-        handles += context.xposed.hook(launchOptionsMethod).intercept { chain ->
+        handles += context.intercept(launchOptionsMethod) { chain ->
             if (
                 circuitBroken ||
                     !context.isEnabled(
@@ -181,7 +185,8 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
                 val remoteOptions = state.capturedRemoteOptions
 
                 if (
-                    originalResult != null &&
+                    !context.health.bypass &&
+                        originalResult != null &&
                         remoteOptions != null &&
                         wrapperBinding.wrapperClass.isInstance(originalResult)
                 ) {
@@ -234,7 +239,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         private val captureState = ThreadLocal<CaptureState>()
 
         private fun selectBestCandidate(list: MethodDataList): MethodData? =
-            list.firstOrNull { it.isMethod && it.returnTypeName != "void" }
+            list.singleOrNull { it.isMethod && it.returnTypeName == "com.android.launcher3.util.ActivityOptionsWrapper" }
 
         private fun resolveFromDexBinding(
             classLoader: ClassLoader,
@@ -245,6 +250,8 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             return runCatching {
                     DexMethod(descriptor).getMethodInstance(classLoader).apply {
                         isAccessible = true
+                    }.takeIf { it.declaringClass.name == FALLBACK_TRANSITION_MANAGER_CLASS &&
+                        it.parameterTypes.map(Class<*>::getName) == listOf("android.view.View", "com.android.launcher3.model.data.ItemInfo")
                     }
                 }
                 .onFailure { error ->
@@ -260,10 +267,11 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             runCatching {
                     val clazz = classLoader.loadClass(FALLBACK_TRANSITION_MANAGER_CLASS)
                     clazz.declaredMethods
-                        .firstOrNull { method ->
+                        .singleOrNull { method ->
                             method.name == FALLBACK_METHOD_NAME &&
                                 method.parameterTypes.size == 2 &&
-                                View::class.java.isAssignableFrom(method.parameterTypes[0])
+                                method.parameterTypes[0] == View::class.java &&
+                                method.parameterTypes[1].name == "com.android.launcher3.model.data.ItemInfo"
                         }
                         ?.apply { isAccessible = true }
                 }

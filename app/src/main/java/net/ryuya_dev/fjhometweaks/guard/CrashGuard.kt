@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Properties
+import java.util.UUID
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 
 /**
@@ -31,12 +32,19 @@ object CrashGuard {
         val strikes: Int = 0,
         val disabled: Boolean = false,
         val resetEpoch: Long = 0L,
+        val attemptId: String = "",
+        val pid: Int = 0,
+        val startedAt: Long = 0L,
+        val pendingStrike: Boolean = false,
     )
+
+    data class PreviousExit(val pid: Int, val timestamp: Long, val lowMemory: Boolean)
 
     /** [beginAttempt] の評価結果。 */
     data class BeginResult(
         val allowed: Boolean,
         val state: State,
+        val temporaryPause: Boolean = false,
     )
 
     /**
@@ -48,6 +56,10 @@ object CrashGuard {
         moduleVersion: Int,
         hostSignature: String,
         resetEpoch: Long = 0L,
+        pid: Int = 0,
+        previousExit: PreviousExit? = null,
+        reloading: Boolean = false,
+        priorAttemptId: String? = null,
     ): BeginResult {
         val versionChanged =
             current.moduleVersion != moduleVersion || current.hostSignature != hostSignature
@@ -63,20 +75,29 @@ object CrashGuard {
                 current
             }
 
-        if (base.disabled || base.strikes >= MAX_STRIKES) {
+        // 正常化後の低メモリ終了でも一時退避する。取り消せるのは直前の未確定分だけ。
+        val lowMemoryExit = !reloading && previousExit?.lowMemory == true &&
+            base.pid > 0 && previousExit.pid == base.pid &&
+            base.startedAt > 0 && previousExit.timestamp >= base.startedAt
+        val refund = lowMemoryExit && base.pendingStrike
+        val continuing = reloading && !priorAttemptId.isNullOrEmpty() && priorAttemptId == base.attemptId
+        if (!continuing && !refund && (base.disabled || base.strikes >= MAX_STRIKES)) {
             return BeginResult(allowed = false, state = base.copy(disabled = true))
         }
-
-        val nextStrikes = base.strikes + 1
-        val nextState =
-            base.copy(
-                moduleVersion = moduleVersion,
-                hostSignature = hostSignature,
-                strikes = nextStrikes,
-                disabled = nextStrikes >= MAX_STRIKES,
-                resetEpoch = if (resetEpoch > 0L) resetEpoch else base.resetEpoch,
-            )
-        return BeginResult(allowed = true, state = nextState)
+        val strikes = when {
+            refund -> (base.strikes - 1).coerceAtLeast(0)
+            reloading || lowMemoryExit -> base.strikes
+            else -> base.strikes + 1
+        }
+        val next = base.copy(
+            strikes = strikes,
+            disabled = strikes >= MAX_STRIKES,
+            attemptId = UUID.randomUUID().toString(),
+            pid = pid,
+            startedAt = System.currentTimeMillis(),
+            pendingStrike = if (reloading) continuing && base.pendingStrike else !lowMemoryExit,
+        )
+        return BeginResult(allowed = true, state = next, temporaryPause = lowMemoryExit)
     }
 
     /** 安定稼働確認後の正常状態を生成する。 */
@@ -172,16 +193,18 @@ object CrashGuard {
         hostSignature: String,
         moduleVersion: Int,
         resetEpoch: Long = 0L,
+        pid: Int = 0,
+        previousExit: PreviousExit? = null,
+        reloading: Boolean = false,
+        priorAttemptId: String? = null,
     ): BeginResult {
-        if (file == null) {
-            return BeginResult(
-                allowed = true,
-                state = evaluateHealthy(moduleVersion, hostSignature, resetEpoch),
-            )
-        }
+        fun begin(current: State) = evaluateBegin(
+            current, moduleVersion, hostSignature, resetEpoch, pid, previousExit, reloading, priorAttemptId,
+        )
+        if (file == null) return begin(State())
         return withFileLock(file) {
             val current = readState(file)
-            val result = evaluateBegin(current, moduleVersion, hostSignature, resetEpoch)
+            val result = begin(current)
             if (!result.allowed) {
                 logWarn(
                     "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}",
@@ -195,16 +218,12 @@ object CrashGuard {
 
     /** 起動後の安定稼働を確認した段階でストライク数を 0 へリセットする。 */
     @Synchronized
-    fun markHealthy(
-        file: File?,
-        hostSignature: String,
-        moduleVersion: Int,
-        resetEpoch: Long = 0L,
-    ) {
-        if (file == null) return
-        withFileLock(file) {
-            val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else readState(file).resetEpoch
-            writeState(file, evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch))
+    fun markHealthy(file: File?, attemptId: String): Boolean {
+        if (file == null || attemptId.isEmpty()) return false
+        return withFileLock(file) {
+            val current = readState(file)
+            if (current.attemptId != attemptId) return@withFileLock false
+            writeState(file, current.copy(strikes = 0, disabled = false, attemptId = "", pendingStrike = false))
         }
     }
 
@@ -215,6 +234,10 @@ object CrashGuard {
                 val props = Properties()
                 FileInputStream(file).use { props.load(it) }
                 State(
+                    attemptId = props.getProperty("attemptId", ""),
+                    pid = props.getProperty("pid")?.toIntOrNull() ?: 0,
+                    startedAt = props.getProperty("startedAt")?.toLongOrNull() ?: 0L,
+                    pendingStrike = props.getProperty("pendingStrike", "false").toBoolean(),
                     moduleVersion = props.getProperty("moduleVersion", "0").toIntOrNull() ?: 0,
                     hostSignature = props.getProperty("hostSignature", ""),
                     strikes = props.getProperty("strikes", "0").toIntOrNull() ?: 0,
@@ -236,6 +259,10 @@ object CrashGuard {
                 }
                 val props =
                     Properties().apply {
+                        setProperty("attemptId", state.attemptId)
+                        setProperty("pid", state.pid.toString())
+                        setProperty("startedAt", state.startedAt.toString())
+                        setProperty("pendingStrike", state.pendingStrike.toString())
                         setProperty("moduleVersion", state.moduleVersion.toString())
                         setProperty("hostSignature", state.hostSignature)
                         setProperty("strikes", state.strikes.toString())

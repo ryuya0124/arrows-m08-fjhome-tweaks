@@ -9,6 +9,7 @@ import android.window.IRemoteTransitionFinishedCallback
 import android.window.RemoteTransition
 import android.window.TransitionInfo
 import android.window.WindowAnimationState
+import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
 
 /** システムが遷移を作り直した後も、元の遷移と同じ経路でランナーを受け渡す。 */
 internal object ParallelTransitionBridge {
@@ -21,7 +22,7 @@ internal object ParallelTransitionBridge {
                 if (code != TRANSACTION_GET_RECENTS_RUNNER) return super.onTransact(code, data, reply, flags)
                 data.enforceInterface(BRIDGE_DESCRIPTOR)
                 reply?.writeNoException()
-                reply?.writeStrongBinder(recentsRunner.asBinder())
+                reply?.writeStrongBinder(if (ParallelLaunchController.ownsRunner(recentsRunner)) recentsRunner.asBinder() else null)
                 return true
             }
 
@@ -54,7 +55,6 @@ internal object ParallelTransitionBridge {
 
     fun queryRecentsRunner(remoteTransition: RemoteTransition): IRecentsAnimationRunner? =
         runCatching {
-            remoteTransition.recentsAnimationRunner?.let { return it }
             if (remoteTransition.debugName != "QuickstepLaunch") return null
             val binder = remoteTransition.remoteTransition?.asBinder() ?: return null
             val data = Parcel.obtain()

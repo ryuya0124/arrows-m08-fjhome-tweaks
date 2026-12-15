@@ -1,6 +1,7 @@
 package net.ryuya_dev.fjhometweaks.hook
 
-import net.ryuya_dev.fjhometweaks.anim.matchesHomeType
+import net.ryuya_dev.fjhometweaks.anim.TaskKind
+import net.ryuya_dev.fjhometweaks.anim.classifyTask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -8,14 +9,14 @@ import org.junit.Test
 class RecentsFinishRollbackTest {
     private class TaskInfo(val type: Int, val homeCategory: Boolean = false)
 
-    private class TaskState(val mTaskInfo: Any?)
+    private class TaskState(val mTaskInfo: Any?, val mToken: Any? = Any())
 
     private class RecentsController {
         var mStartApp = true
         var mWillFinishToHome = false
         var mState = 1
-        var mPausingTasks: ArrayList<TaskState?>? = arrayListOf()
-        var mOpeningTasks: ArrayList<TaskState>? = arrayListOf()
+        var mPausingTasks: ArrayList<Any?>? = arrayListOf()
+        var mOpeningTasks: ArrayList<Any?>? = arrayListOf()
     }
 
     private val home = TaskState(TaskInfo(2))
@@ -25,14 +26,15 @@ class RecentsFinishRollbackTest {
         mPausingTasks = arrayListOf(home, first)
         mOpeningTasks = arrayListOf(second)
     }
+    private var owned = true
     private val rollback = RecentsFinishRollback(RecentsController::class.java, TaskState::class.java) {
-        val info = it as? TaskInfo ?: return@RecentsFinishRollback null
-        matchesHomeType(info.type, includeRecents = true) { info.homeCategory }
+        val info = it as? TaskInfo ?: return@RecentsFinishRollback TaskKind.UNKNOWN
+        classifyTask(info.type, null) { info.homeCategory }
     }
 
     private fun finish(toHome: Boolean = false): Pair<Int, Int>? {
         var result: Pair<Int, Int>? = null
-        rollback.normalize(controller, toHome) { moved, remaining -> result = moved to remaining }
+        rollback.normalize(controller, toHome, owned) { moved, remaining -> result = moved to remaining }
         return result
     }
 
@@ -46,8 +48,23 @@ class RecentsFinishRollbackTest {
         assertEquals(opening, controller.mOpeningTasks)
     }
 
-    @Test fun ordinaryLaunch() {
+    @Test fun reopenedTaskRollsBackEvenWhenStateIsZero() {
         controller.mState = 0
+        assertEquals(1 to 1, finish())
+        assertEquals(listOf(home), controller.mPausingTasks)
+        assertEquals(listOf(second, first), controller.mOpeningTasks)
+        assertEquals(0, controller.mState)
+        assertUnchanged()
+    }
+
+    @Test fun ordinaryLaunchWithOnlyHomePreservesState() {
+        controller.mState = 0
+        controller.mPausingTasks = arrayListOf(home)
+        assertUnchanged()
+    }
+
+    @Test fun switchedWithoutPausingAppKeepsStateAndRecents() {
+        controller.mPausingTasks = arrayListOf(home, TaskState(TaskInfo(3)))
         assertUnchanged()
     }
 
@@ -79,12 +96,63 @@ class RecentsFinishRollbackTest {
         assertEquals(0, controller.mState)
     }
 
+    @Test fun distinctTaskStatesWithEqualTokensPreferExistingOpeningAndFirstPausingEntry() {
+        data class Token(val id: Int)
+        val existing = TaskState(TaskInfo(1), Token(1))
+        val next = TaskState(TaskInfo(1), Token(2))
+        controller.mOpeningTasks = arrayListOf(existing, TaskState(TaskInfo(1), Token(1)))
+        controller.mPausingTasks = arrayListOf(
+            home, TaskState(TaskInfo(1), Token(1)), next, TaskState(TaskInfo(1), Token(2)),
+        )
+        assertEquals(3 to 1, finish())
+        assertEquals(listOf(home), controller.mPausingTasks)
+        assertEquals(listOf(existing, next), controller.mOpeningTasks)
+        assertUnchanged()
+    }
+
+    @Test fun conflictingKindsForSameTokenPreserveBothLists() {
+        controller.mOpeningTasks!!.add(TaskState(TaskInfo(1), home.mToken))
+        assertUnchanged()
+    }
+
+    @Test fun missingTokenPreservesBothLists() {
+        controller.mPausingTasks!!.add(TaskState(TaskInfo(1), null))
+        assertUnchanged()
+    }
+
+    @Test fun malformedEntryInEitherListPreservesBothLists() {
+        for (tasks in listOf(controller.mPausingTasks!!, controller.mOpeningTasks!!)) {
+            for (invalid in listOf(Any(), null, TaskState(TaskInfo(0)), TaskState(Any()))) {
+                tasks.add(invalid)
+                assertUnchanged()
+                tasks.removeAt(tasks.lastIndex)
+            }
+        }
+    }
+
+    @Test fun aliasedListsPreserveState() {
+        controller.mOpeningTasks = controller.mPausingTasks
+        assertUnchanged()
+    }
+
     @Test fun missingHomePreservesState() {
         controller.mPausingTasks!!.remove(home)
-        assertEquals(1 to 0, finish())
-        assertEquals(emptyList<TaskState>(), controller.mPausingTasks)
-        assertEquals(listOf(second, first), controller.mOpeningTasks)
-        assertEquals(1, controller.mState)
+        assertUnchanged()
+    }
+
+    @Test fun foreignSessionPreservesState() {
+        owned = false
+        assertUnchanged()
+    }
+
+    @Test fun recentsAloneDoesNotProveHome() {
+        controller.mPausingTasks = arrayListOf(TaskState(TaskInfo(3)), first)
+        assertUnchanged()
+    }
+
+    @Test fun unknownActivityTypeDoesNotBecomeApp() {
+        controller.mPausingTasks!!.add(TaskState(TaskInfo(0)))
+        assertUnchanged()
     }
 
     @Test fun appCommit() {

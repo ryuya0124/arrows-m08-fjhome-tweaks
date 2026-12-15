@@ -4,11 +4,16 @@ import android.app.ActivityManager
 import android.os.IBinder
 import android.util.ArrayMap
 import android.view.SurfaceControl
+import android.window.IRecentsAnimationRunner
 import android.window.RemoteTransition
 import android.window.TransitionInfo
+import java.lang.ref.WeakReference
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import net.ryuya_dev.fjhometweaks.anim.isHomeTask
+import java.util.WeakHashMap
+import net.ryuya_dev.fjhometweaks.anim.TaskKind
+import net.ryuya_dev.fjhometweaks.anim.taskKind
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
@@ -18,6 +23,21 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
 
     override var lastUsedDexBinding = false
         private set
+
+    private val sessions = WeakHashMap<IBinder, WeakReference<IBinder>>()
+    private var restoreSupport: (() -> Unit)? = null
+    private var updateSupport: (() -> Boolean)? = null
+
+    @Synchronized
+    fun restore() {
+        sessions.clear()
+        restoreSupport?.invoke()
+    }
+
+    @Synchronized
+    fun resume() {
+        updateSupport?.invoke()
+    }
 
     private companion object {
         const val HANDLER_CLASS = "com.android.wm.shell.transition.RemoteTransitionHandler"
@@ -68,18 +88,35 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                 .getDeclaredMethod("supportParallelAnimation")
         val supportField = runCatching {
             val supportFields = support.declaringClass.declaredFields.filter {
-                Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaObjectType
+                Modifier.isStatic(it.modifiers) && !Modifier.isFinal(it.modifiers) &&
+                    (it.type == Boolean::class.javaObjectType || it.type == Boolean::class.javaPrimitiveType)
             }
             (supportFields.firstOrNull { it.name == "sSupportParallelAnimation" }
-                ?: supportFields.singleOrNull())?.apply { isAccessible = true }
+                ?: supportFields.singleOrNull { it.type == Boolean::class.javaObjectType })?.apply { isAccessible = true }
         }.getOrNull()
         if (supportField == null) context.logWarn("並列アニメーションのキャッシュを特定できませんでした")
 
-        fun syncSupport() = isEnabled().also { enabled ->
-            supportField?.let { runCatching { it.set(null, enabled) } }
+        val cache = supportField?.let { field ->
+            ReversibleFlag({ field.get(null) as Boolean? }, { field.set(null, it) })
         }
-        syncSupport()
-        context.xposed.hook(support).intercept { syncSupport() }
+        fun syncSupport(): Boolean = synchronized(this) {
+            if (context.health.bypass) return false
+            val enabled = isEnabled()
+            runCatching { cache?.set(enabled) }
+            enabled
+        }
+        context.intercept(support) { chain ->
+            val enabled = syncSupport()
+            if (context.health.bypass) chain.proceed() else enabled
+        }
+        synchronized(this) {
+            restoreSupport = {
+                runCatching { cache?.restore() }
+                    .onFailure { context.logWarn("並列アニメーションの元値を復元できませんでした", it) }
+            }
+            updateSupport = ::syncSupport
+            syncSupport()
+        }
 
         runCatching { installBridge(context, dexStart, ::syncSupport) }
             .onFailure { context.logWarn("並列起動のブリッジ復元を登録できませんでした", it) }
@@ -109,7 +146,7 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             context.logWarn("リモート遷移のマップを特定できないためブリッジ復元を省略します")
             return
         }
-        context.xposed.hook(start).intercept { chain ->
+        context.intercept(start) { chain ->
             runCatching {
                 if (!syncSupport()) return@runCatching
                 val token = chain.args.firstOrNull() as? IBinder ?: return@runCatching
@@ -117,10 +154,29 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                 val remotes = requestedRemotes.get(handler) as? ArrayMap<*, *>
                     ?: return@runCatching
                 val remote = remotes[token] as? RemoteTransition
-                if (remote?.debugName == "QuickstepLaunch" && remote.recentsAnimationRunner == null) {
-                    ParallelTransitionBridge.queryRecentsRunner(remote)?.let { runner ->
+                if (remote?.debugName != "QuickstepLaunch") return@runCatching
+                // 名前だけでは純正の遷移と区別できない。専用ブリッジの応答と実際のランナーを照合する。
+                val runner = ParallelTransitionBridge.queryRecentsRunner(remote) ?: return@runCatching
+                val expectedBinder = runner.asBinder() ?: return@runCatching
+                val info = chain.args.getOrNull(1) as? TransitionInfo ?: return@runCatching
+                val mixedClosing = hasMixedClosingTasks(info.changes, { it.mode }, { taskKind(it.taskInfo) })
+                synchronized(this) {
+                    if (context.health.bypass) return@runCatching
+                    // ホームまで非表示になると、取り消し時に前面へ戻しても表示が復旧しない。
+                    if (mixedClosing) {
+                        sessions.remove(token)
+                        if (remote.recentsAnimationRunner?.asBinder() === expectedBinder) {
+                            remote.setRecentsAnimationRunner(null)
+                        }
+                        context.logInfo("PARALLEL_BRIDGE_SKIPPED_MIXED_CLOSING token=$token")
+                        return@runCatching
+                    }
+                    if (remote.recentsAnimationRunner == null) {
                         remote.setRecentsAnimationRunner(runner)
                         context.logInfo("PARALLEL_BRIDGE_RESTORED token=$token")
+                    }
+                    if (remote.recentsAnimationRunner?.asBinder() === expectedBinder) {
+                        sessions[token] = WeakReference(expectedBinder)
                     }
                 }
             }.onFailure { context.logWarn("並列起動を準備できないため純正の遷移処理を続行します", it) }
@@ -148,15 +204,26 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             }
         }
         val taskState = loader.loadClass("${RECENTS_HANDLER}\$TaskState")
+        val transition = controller.getDeclaredField("mTransition").apply { isAccessible = true }
+        val runnerField = resolveRecentsRunnerField(controller, IRecentsAnimationRunner::class.java)
         val rollback = RecentsFinishRollback(controller, taskState) { info ->
-            (info as? ActivityManager.RunningTaskInfo)?.let { isHomeTask(it, includeRecents = true) }
+            taskKind(info as? ActivityManager.RunningTaskInfo)
         }
-        context.xposed.hook(finish).intercept { chain ->
+        context.intercept(finish) { chain ->
             val controllerObj = chain.thisObject ?: return@intercept chain.proceed()
             if (isEnabled()) {
                 runCatching {
                     val toHome = chain.args.firstOrNull() as? Boolean ?: return@runCatching
-                    rollback.normalize(controllerObj, toHome) { moved, remaining ->
+                    val token = transition.get(controllerObj) as? IBinder ?: return@runCatching
+                    val runner = runnerField.get(controllerObj) as? IRecentsAnimationRunner ?: return@runCatching
+                    val owned = synchronized(this) {
+                        val expectedBinder = sessions[token]?.get()
+                        val matches = !context.health.bypass && expectedBinder != null &&
+                            runner.asBinder() === expectedBinder
+                        if (matches) sessions.remove(token)
+                        matches
+                    }
+                    rollback.normalize(controllerObj, toHome, owned) { moved, remaining ->
                         context.logInfo(
                             "PARALLEL_FINISH_ROLLBACK_NORMALIZED moved=$moved remaining=$remaining"
                         )
@@ -165,5 +232,57 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             }
             chain.proceed()
         }
+    }
+}
+
+/** M08 では mListener を使う。別名の場合も同じ型の候補が一意に定まる場合だけ採用する。 */
+internal fun resolveRecentsRunnerField(controller: Class<*>, runnerType: Class<*>): Field {
+    val candidates = controller.declaredFields.filter {
+        !Modifier.isStatic(it.modifiers) && runnerType.isAssignableFrom(it.type)
+    }
+    return (candidates.firstOrNull { it.name == "mListener" }
+        ?: candidates.firstOrNull { it.name == "mRunner" }
+        ?: candidates.single()).apply { isAccessible = true }
+}
+
+// M08 の TransitionUtil.isClosingType と同じ対象に限定する。
+private const val TRANSIT_CLOSE = 2
+private const val TRANSIT_TO_BACK = 4
+
+internal inline fun <T> hasMixedClosingTasks(
+    changes: List<T>,
+    mode: (T) -> Int,
+    kind: (T) -> TaskKind,
+): Boolean {
+    var hasHome = false
+    var hasApp = false
+    for (change in changes) {
+        when (mode(change)) {
+            TRANSIT_CLOSE, TRANSIT_TO_BACK -> when (kind(change)) {
+                TaskKind.HOME -> hasHome = true
+                TaskKind.APP -> hasApp = true
+                TaskKind.RECENTS, TaskKind.UNKNOWN -> Unit
+            }
+        }
+        if (hasHome && hasApp) return true
+    }
+    return false
+}
+
+/** 未初期化の null も含め、最初に書き換えた時点の値を一度だけ戻す。 */
+internal class ReversibleFlag(private val read: () -> Boolean?, private val write: (Boolean?) -> Unit) {
+    private var saved: Boolean? = null
+    private var changed = false
+
+    fun set(value: Boolean) {
+        if (!changed) saved = read()
+        write(value)
+        changed = true
+    }
+
+    fun restore() {
+        if (!changed) return
+        write(saved)
+        changed = false
     }
 }

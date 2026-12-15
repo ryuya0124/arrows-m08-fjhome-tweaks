@@ -6,8 +6,7 @@ import android.content.Intent
 
 /**
  * モジュール APK の上書き更新完了（`MY_PACKAGE_REPLACED`）を受け取り、
- * Vector の `autoHotReload=true` でまだ更新反映されていない STALE ターゲットがあれば
- * バックグラウンドで自動ホットリロードを補完実行するレシーバー。
+ * 管理画面での検査後に更新待ちの対象へ再読込を要求する。
  */
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {

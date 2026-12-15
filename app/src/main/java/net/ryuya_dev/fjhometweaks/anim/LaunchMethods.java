@@ -22,17 +22,6 @@ final class LaunchMethods {
     private static final MethodHandle TIMELINE = transaction("setFrameTimelineVsync", long.class);
     private static final MethodHandle VSYNC = lookup(Choreographer.class, "getVsyncId", Choreographer.class, long.class);
     private static final MethodHandle DISPLAY = lookup(MotionEvent.class, "getDisplayId", MotionEvent.class, int.class);
-    private static final MethodHandle ROOT = lookup(View.class, "getViewRootImpl", View.class, Object.class);
-    private static final MethodHandle ON_DRAW = onDrawMethod();
-
-    private static MethodHandle onDrawMethod() {
-        try {
-            return lookup(Class.forName("android.view.ViewRootImpl"), "applyTransactionOnDraw",
-                    Object.class, boolean.class, Transaction.class);
-        } catch (ClassNotFoundException ignored) {
-            return null;
-        }
-    }
 
     private static MethodHandle transaction(String name, Class<?>... types) {
         return lookup(Transaction.class, name, Transaction.class, Transaction.class, types);
@@ -61,17 +50,17 @@ final class LaunchMethods {
     }
 
     static void commit(Transaction transaction, Choreographer choreographer, View changed) throws Throwable {
+        // 最終フレームを含め送信経路を統一し、未描画の変換が後から適用されるのを防ぐ。
         if (VSYNC != null && TIMELINE != null) {
-            long id = (long) VSYNC.invokeExact(choreographer);
-            if (id != 0L) transaction = (Transaction) TIMELINE.invokeExact(transaction, id);
-        }
-        if (changed != null && changed.isAttachedToWindow() && changed.getWindowVisibility() == View.VISIBLE
-                && ROOT != null && ON_DRAW != null) {
-            Object root = ROOT.invokeExact(changed);
-            // 同期成功時はすでにマージされているため二重に適用しない。
-            if (root != null && (boolean) ON_DRAW.invokeExact(root, transaction)) return;
+            try {
+                long id = (long) VSYNC.invokeExact(choreographer);
+                if (id > 0L) transaction = (Transaction) TIMELINE.invokeExact(transaction, id);
+            } catch (Throwable ignored) {
+                // 描画コールバック外の終了時にもトランザクション自体は適用する。
+            }
         }
         transaction.apply();
+        if (changed != null && changed.isAttachedToWindow()) changed.invalidate();
     }
 
     static Transaction scale(Transaction transaction, SurfaceControl leash, float scale) throws Throwable {

@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FjHome Tweaks</string>
+    <string name="app_name">arrows FjHome Tweaks</string>
     <string name="module_description">FCNT 純正ランチャー「arrowsホーム（FjHome）」の機能を拡張する Vector（libxposed API 102 / ホットリロード / DexKit / クラッシュガード搭載）モジュールです。</string>
 
     <string name="status_connected_title">接続済み: %1$s %2$s</string>
-    <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中 • 自動ホットリロード有効</string>
+    <string name="status_connected_in_scope">libxposed API %1$d • スコープ適用中</string>
     <string name="status_connected_no_scope">libxposed API %1$d • arrowsホームと SystemUI の両方をスコープに追加してください</string>
     <string name="status_disconnected_title">Vector モジュールが無効です</string>
-    <string name="status_disconnected_detail">Vector Manager で FjHome Tweaks を有効化し、arrowsホームを再起動すると設定を変更できます。</string>
+    <string name="status_disconnected_detail">Vector Manager で arrows FjHome Tweaks を有効化し、arrowsホームを再起動すると設定を変更できます。</string>
 
     <string name="target_status_active">%1$s フック稼働中（PID %2$d）</string>
     <string name="target_status_reloading">%1$s 再ロード中（PID %2$d）</string>
@@ -32,7 +32,7 @@
     <string name="dex_status_standby">DexKit: 待機中（次回 arrowsホーム起動時に自動解析・キャッシュ）</string>
 
     <string name="btn_open_fjhome_info">arrowsホーム情報</string>
-    <string name="btn_refresh_status">状態更新</string>
+    <string name="btn_refresh_status">再検査・再読込</string>
 
     <string name="category_animation">アニメーション</string>
     <string name="tweak_open_anim_title">アプリ起動アニメーションを復活</string>
@@ -54,5 +54,11 @@
     <string name="error_save_failed">設定の保存に失敗しました</string>
     <string name="error_open_app_info">arrowsホームのアプリ情報を開けませんでした</string>
 
-    <string name="footer_info_format">FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\n対象: %2$s</string>
+    <string name="footer_info_format">arrows FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\n対象: %2$s</string>
+    <string name="vector_checking">Vector dex2oat を検査中…</string>
+    <string name="vector_healthy">HEALTHY • 純正 ART と一致（FD:マウント ID %1$s）</string>
+    <string name="vector_contaminated">CONTAMINATED　Vector dex2oat が汚染状態です。APK更新・コンパイル・再読込を行わず、端末を完全再起動してください</string>
+    <string name="vector_root_unavailable">root未許可のためFD直接検査不可（通常起動中）</string>
+    <string name="vector_restarted">RESTARTED • ソフト再起動を検知しました。再読込を停止しています。端末を完全再起動してください。</string>
+    <string name="vector_unknown">UNKNOWN • Vector の保持 FD を確認できません。再読込と設定変更を停止しています。</string>
 </resources>

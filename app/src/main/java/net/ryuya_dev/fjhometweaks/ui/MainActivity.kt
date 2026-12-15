@@ -21,7 +21,6 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import io.github.libxposed.service.HookedTarget
-import io.github.libxposed.service.XposedService
 import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.R
 import net.ryuya_dev.fjhometweaks.config.TweakDescriptor
@@ -29,11 +28,12 @@ import net.ryuya_dev.fjhometweaks.config.TweakRegistry
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.CrashGuard
 import net.ryuya_dev.fjhometweaks.guard.GuardStatusStore
+import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 
 /**
  * FjHome Tweaks のメイン設定画面。
  * Vector 接続・FjHome フック状態・クラッシュ保護＆DexKit 解析状態の表示と、
- * 各ランチャー拡張機能の個別 ON/OFF を提供する（ホットリロードは更新時に自動発動）。
+ * 各ランチャー拡張機能の個別 ON/OFF を提供する（ホットリロードは検査成功後のみ）。
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: View
@@ -56,15 +56,11 @@ class MainActivity : AppCompatActivity() {
 
     private var isBindingUi = false
 
-    private var staleTargets = emptySet<Pair<Int, Long>>()
-    private val serviceListener = VectorServiceHolder.Listener { renderServiceState(it) }
+    private var preferences: Map<String, *>? = null
+    private var editable = false
+    private val serviceListener = VectorServiceHolder.Listener(::renderServiceState)
     private val guardListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == GuardStatusStore.KEY_UPDATED_AT) {
-            val prefs = runCatching {
-                VectorServiceHolder.getService()?.getRemotePreferences(TweaksConfig.PREFS_GROUP)
-            }.getOrNull()
-            renderCrashGuardCard(prefs)
-        }
+        if (key == GuardStatusStore.KEY_UPDATED_AT) renderCrashGuardCard()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,13 +91,12 @@ class MainActivity : AppCompatActivity() {
             openFjHomeAppInfo()
         }
         findViewById<MaterialButton>(R.id.btn_refresh_status).setOnClickListener {
-            val service = VectorServiceHolder.getService()
-            VectorServiceHolder.triggerAutoHotReloadIfStale(service, force = true)
-            renderServiceState(service)
+            VectorServiceHolder.triggerAutoHotReloadIfStale(force = true)
         }
         resetGuardButton.setOnClickListener { resetCrashGuard() }
 
         buildTweakCards()
+        renderServiceState(null, null)
         footerInfoView.text =
             getString(
                 R.string.footer_info_format,
@@ -113,13 +108,12 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         GuardStatusStore.preferences(this).registerOnSharedPreferenceChangeListener(guardListener)
-        VectorServiceHolder.addListener(serviceListener)
+        VectorServiceHolder.attach(this, serviceListener)
     }
 
     override fun onStop() {
         GuardStatusStore.preferences(this).unregisterOnSharedPreferenceChangeListener(guardListener)
-        VectorServiceHolder.removeListener(serviceListener)
-        staleTargets = emptySet()
+        VectorServiceHolder.detach(serviceListener)
         super.onStop()
     }
 
@@ -197,11 +191,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Vector 接続状態・FjHome フック状態・クラッシュ保護状態・各トグル状態を画面へ反映する。 */
-    private fun renderServiceState(service: XposedService?) {
-        var remotePrefs: SharedPreferences? = null
-
+    private fun renderServiceState(service: VectorServiceHolder.Snapshot?, result: VectorDiagnostics.Result?) {
+        val unsafe = result?.state?.requiresReboot == true
+        val checking = result == null
+        val diagnostic = findViewById<TextView>(R.id.vector_diagnostic)
+        diagnostic.text = when (result?.state) {
+            VectorSafetyState.HEALTHY -> getString(R.string.vector_healthy, result.report?.descriptor)
+            VectorSafetyState.ROOT_UNAVAILABLE -> getString(R.string.vector_root_unavailable)
+            VectorSafetyState.CONTAMINATED -> getString(R.string.vector_contaminated)
+            VectorSafetyState.RESTARTED -> getString(R.string.vector_restarted)
+            VectorSafetyState.UNKNOWN -> getString(R.string.vector_unknown)
+            null -> getString(R.string.vector_checking)
+        }
+        diagnostic.setBackgroundColor(if (unsafe) 0xffb00020.toInt() else android.graphics.Color.TRANSPARENT)
+        diagnostic.setTextColor(if (unsafe) android.graphics.Color.WHITE else
+            MaterialColors.getColor(statusCard, if (service == null)
+                com.google.android.material.R.attr.colorOnErrorContainer
+            else com.google.android.material.R.attr.colorOnPrimaryContainer))
+        findViewById<View>(R.id.btn_refresh_status).isEnabled = !checking && !unsafe
+        findViewById<View>(R.id.btn_open_fjhome_info).isEnabled = !checking && !unsafe
+        editable = result?.state?.allowsOperations == true && service?.preferences != null
+        if (!checking) preferences = service?.preferences
+        renderCrashGuardCard()
+        setSwitchesState()
+        if (checking) return
         if (service == null) {
-            staleTargets = emptySet()
             applyCardColors(
                 statusCard,
                 com.google.android.material.R.attr.colorErrorContainer,
@@ -226,20 +240,20 @@ class MainActivity : AppCompatActivity() {
             statusTitleView.text =
                 getString(
                     R.string.status_connected_title,
-                    service.frameworkName,
-                    service.frameworkVersion,
+                    service.framework,
+                    service.version,
                 )
 
-            val scope = runCatching { service.scope }.getOrNull().orEmpty()
+            val scope = service.scope
             val inScope = scope.containsAll(TweaksConfig.requiredScopePackages)
             statusDetailView.text =
                 getString(
                     if (inScope) R.string.status_connected_in_scope
                     else R.string.status_connected_no_scope,
-                    service.apiVersion,
+                    service.api,
                 )
 
-            val targets = runCatching { service.runningTargets }.getOrNull()
+            val targets = service.targets
             targetStatusView.text =
                 if (targets == null) {
                     getString(R.string.target_status_unknown)
@@ -263,40 +277,12 @@ class MainActivity : AppCompatActivity() {
                         else null,
                     ).joinToString("\n")
                 }
-            if (targets != null) {
-                // 代表に選ばれなかった旧プロセスも拾い、失敗通知での再描画からは再送しない。
-                val stale = targets.filter { it.state == HookedTarget.State.STALE }
-                    .mapTo(mutableSetOf()) { it.pid to it.loadedVersionCode }
-                val newlyStale = stale.any { it !in staleTargets }
-                staleTargets = stale
-                if (newlyStale) VectorServiceHolder.triggerAutoHotReloadIfStale(service)
-            }
-
-            remotePrefs =
-                runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP) }
-                    .onFailure {
-                        Snackbar.make(
-                                rootContainer,
-                                R.string.error_remote_prefs_unavailable,
-                                Snackbar.LENGTH_LONG,
-                            )
-                            .show()
-                    }
-                    .getOrNull()
         }
-
-        renderCrashGuardCard(remotePrefs)
-        setSwitchesState(remotePrefs)
     }
 
     /** クラッシュガードと DexKit 解決状態のカードを描画する。 */
-    private fun renderCrashGuardCard(remotePrefs: SharedPreferences?) {
-        val currentResetEpoch =
-            runCatching {
-                    remotePrefs?.getLong(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH, 0L) ?: 0L
-                }
-                .getOrDefault(0L)
-
+    private fun renderCrashGuardCard() {
+        val currentResetEpoch = preferences?.get(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH) as? Long ?: 0L
         val snapshot = GuardStatusStore.readSnapshot(this)
         val hasCurrentReport = snapshot.hasReport && snapshot.moduleVersion == BuildConfig.VERSION_CODE
         val activeBlocked =
@@ -316,7 +302,7 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.guard_blocked_detail, snapshot.strikes, CrashGuard.MAX_STRIKES)
             dexStatusView.setText(R.string.dex_status_safe_mode)
             resetGuardButton.visibility = View.VISIBLE
-            resetGuardButton.isEnabled = remotePrefs != null
+            resetGuardButton.isEnabled = editable
         } else {
             applyCardColors(
                 guardCard,
@@ -340,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             dexStatusView.text = formatResolverSource(if (hasCurrentReport) snapshot.resolverSource else "")
             val showReset = hasCurrentReport && snapshot.strikes > 0
             resetGuardButton.visibility = if (showReset) View.VISIBLE else View.GONE
-            resetGuardButton.isEnabled = remotePrefs != null
+            resetGuardButton.isEnabled = editable
         }
     }
 
@@ -355,23 +341,16 @@ class MainActivity : AppCompatActivity() {
 
     /** クラッシュガードを手動解除し、次回起動時にフックを再開させる。 */
     private fun resetCrashGuard() {
-        val service = VectorServiceHolder.getService() ?: return
-        runCatching {
-                val remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP)
-                val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
-                val currentResetEpoch = remotePrefs.getLong(key, 0L)
-                val nextEpoch = maxOf(System.currentTimeMillis(), Math.addExact(currentResetEpoch, 1L))
-                check(remotePrefs.edit().putLong(key, nextEpoch).commit())
-                check(GuardStatusStore.clearAll(this))
-                renderCrashGuardCard(remotePrefs)
-                Snackbar.make(rootContainer, R.string.snackbar_guard_reset, Snackbar.LENGTH_LONG)
-                    .show()
-            }
-            .onFailure {
-                Snackbar.make(rootContainer, R.string.error_save_failed, Snackbar.LENGTH_LONG)
-                    .show()
-                renderServiceState(VectorServiceHolder.getService())
-            }
+        if (!editable) return
+        VectorServiceHolder.edit({ remotePrefs ->
+            val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
+            val nextEpoch = maxOf(System.currentTimeMillis(), Math.addExact(remotePrefs.getLong(key, 0L), 1L))
+            check(remotePrefs.edit().putLong(key, nextEpoch).commit())
+            check(GuardStatusStore.clearAll(applicationContext))
+        }) { success ->
+            val message = if (success) R.string.snackbar_guard_reset else R.string.error_save_failed
+            Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
+        }
     }
 
     private fun applyCardColors(
@@ -398,15 +377,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** RemotePreferences から各スイッチの表示状態と操作可否を同期する。 */
-    private fun setSwitchesState(remotePrefs: SharedPreferences?) {
+    private fun setSwitchesState() {
         isBindingUi = true
         try {
-            val editable = remotePrefs != null
             for ((key, toggle) in tweakSwitches) {
                 val defaultEnabled = descriptorByKey[key]?.defaultEnabled ?: false
                 toggle.isEnabled = editable
                 toggle.isChecked =
-                    if (editable) remotePrefs.getBoolean(key, defaultEnabled) else defaultEnabled
+                    preferences?.get(key) as? Boolean ?: defaultEnabled
             }
             updateParallelSwitch(editable)
         } finally {
@@ -422,25 +400,17 @@ class MainActivity : AppCompatActivity() {
 
     /** トグル変更を RemotePreferences へ保存し、結果を通知する。 */
     private fun persistTweakState(descriptor: TweakDescriptor, enabled: Boolean) {
-        val service = VectorServiceHolder.getService()
-        if (service == null) {
-            renderServiceState(null)
-            return
+        if (!editable) return
+        VectorServiceHolder.edit({ remotePrefs ->
+            check(remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).commit())
+        }) { success ->
+            val message = when {
+                !success -> R.string.error_save_failed
+                descriptor.liveApply -> R.string.snackbar_applied_live
+                else -> R.string.snackbar_applied_restart_needed
+            }
+            Snackbar.make(rootContainer, message, Snackbar.LENGTH_SHORT).show()
         }
-        runCatching {
-                val remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP)
-                check(remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).commit())
-                updateParallelSwitch(editable = true)
-                val messageResId =
-                    if (descriptor.liveApply) R.string.snackbar_applied_live
-                    else R.string.snackbar_applied_restart_needed
-                Snackbar.make(rootContainer, messageResId, Snackbar.LENGTH_SHORT).show()
-            }
-            .onFailure {
-                Snackbar.make(rootContainer, R.string.error_save_failed, Snackbar.LENGTH_LONG)
-                    .show()
-                renderServiceState(VectorServiceHolder.getService())
-            }
     }
 
     /** arrowsホームのアプリ情報画面を開き、強制停止・再起動を補助する。 */

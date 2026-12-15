@@ -421,4 +421,23 @@ class ConcurrentCloseOpenControllerTest {
         state.retire { error("待機中に終了処理を呼びました") }
         assertNull(appear(8))
     }
+
+    @Test fun reverseFailureEndsSessionOnceAndTemporaryStopAllowsRestart() {
+        state.record(0) { "B" }
+        val previous = FakeAnimation()
+        val latest = FakeAnimation()
+        appear(8, animation = previous)
+        val session = appear(9, animation = latest)!!
+        repeat(2) {
+            updateReverseFrame({ error("進行度を更新できませんでした") }) { session.finish() }
+        }
+        assertEquals(1, finishes)
+        assertEquals("cancel", previous.events.last())
+        assertEquals("end", latest.events.last())
+        state.record(1) { "C" }
+        state.suspendSessions { it.finish() }
+        assertNull(appear(10, 2))
+        state.record(3) { "D" }
+        assertEquals(Task(10, "D"), appear(10, 4)?.opening)
+    }
 }

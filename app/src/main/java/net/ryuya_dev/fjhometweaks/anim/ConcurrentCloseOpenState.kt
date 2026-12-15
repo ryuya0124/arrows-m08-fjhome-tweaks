@@ -61,8 +61,12 @@ internal class ConcurrentCloseOpenState<I : Any, S : Any> {
     }
 
     fun retire(finish: (S) -> Unit) {
-        closingIconTouchedAt = null
         retired = true
+        suspendSessions(finish)
+    }
+
+    fun suspendSessions(finish: (S) -> Unit) {
+        closingIconTouchedAt = null
         pending = null
         active?.let(finish)
     }
@@ -139,5 +143,14 @@ internal class ConcurrentOpeningPlayback(private val finish: () -> Unit) {
         opening = null
         exiting.toList().forEach(::cancelExit)
         if (finishOpening) latest?.end() else latest?.cancel()
+    }
+}
+
+/** 逆再生は開始後のフレームでも例外が発生するため、更新ごとに隔離する。 */
+internal inline fun updateReverseFrame(update: () -> Unit, onFailure: (Throwable) -> Unit) {
+    try {
+        update()
+    } catch (error: Throwable) {
+        onFailure(error)
     }
 }

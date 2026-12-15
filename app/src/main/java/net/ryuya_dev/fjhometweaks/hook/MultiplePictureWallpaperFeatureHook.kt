@@ -13,11 +13,13 @@ import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import io.github.libxposed.api.XposedInterface.Chain
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperBitmapKey
+import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperBudget
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperResizeCachePolicy
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperSurfaceOrientation
 import org.luckypray.dexkit.DexKitBridge
@@ -30,6 +32,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
 
     private lateinit var context: HookContext
     private val holders = WeakHashMap<SurfaceHolder, HolderState>()
+    private val budget = WallpaperBudget()
     private val frames = ConcurrentHashMap<Canvas, ActiveFrame>()
     private val fallbackPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     @Volatile private var retired = false
@@ -51,6 +54,17 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         var latestOrientation: WallpaperSurfaceOrientation? = null
 
         var cacheRevision = 0L
+
+        fun bytes(): Long =
+            (portrait?.bitmap?.allocationByteCount?.toLong() ?: 0L) +
+                (landscape?.bitmap?.allocationByteCount ?: 0) + (square?.bitmap?.allocationByteCount ?: 0)
+
+        fun dropCopies() {
+            portrait = null
+            landscape = null
+            square = null
+            latestOrientation = null
+        }
 
         fun prepareCopy(
             orientation: WallpaperSurfaceOrientation,
@@ -139,7 +153,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         var drewColor: Boolean = false
         var drewOpaqueBlack: Boolean = false
         var correctedDistortion: Boolean = false
-        var capturedSource: Bitmap? = null
+        var capturedSource: WeakReference<Bitmap>? = null
     }
 
     fun clearAllState() {
@@ -147,7 +161,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         clearCaches()
     }
 
-    private fun clearCaches() =
+    fun clearCaches() =
         synchronized(holders) {
             observing = false
             frames.clear()
@@ -156,7 +170,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         }
 
     private fun enabled(): Boolean {
-        if (retired) return false
+        if (retired || context.health.suppressWork) return false
         if (
             context.isEnabled(TweaksConfig.KEY_MPW_RESIZE_FIX, TweaksConfig.DEFAULT_MPW_RESIZE_FIX)
         ) {
@@ -185,7 +199,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             vararg types: Class<*>,
             action: (SurfaceHolder, Chain) -> Unit,
         ) {
-            context.xposed.hook(engine.getDeclaredMethod(name, surface, *types)).intercept { chain ->
+            context.intercept(engine.getDeclaredMethod(name, surface, *types)) { chain ->
                 val target = chain.args.firstOrNull() as? SurfaceHolder
                 if (target != null && enabled()) observe { action(target, chain) }
                 chain.proceed()
@@ -207,22 +221,20 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             }
         }
 
-        context.xposed
-            .hook(holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java))
-            .intercept { chain ->
-                val canvas = chain.args.firstOrNull() as? Canvas
-                if (canvas != null) {
-                    // 補完描画そのものを再び観測しないよう、先に登録を外す。
-                    val frame = frames.remove(canvas)
-                    if (enabled() && frame != null && frame.holder === chain.thisObject)
-                        observe { finishObservedFrame(frame) }
-                }
-                chain.proceed()
+        context.intercept(holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java)) { chain ->
+            val canvas = chain.args.firstOrNull() as? Canvas
+            if (canvas != null) {
+                // 補完描画そのものを再び観測しないよう、先に登録を外す。
+                val frame = frames.remove(canvas)
+                if (enabled() && frame != null && frame.holder === chain.thisObject)
+                    observe { finishObservedFrame(frame) }
             }
+            chain.proceed()
+        }
         var lockCount = 0
         fun lock(name: String, vararg types: Class<*>) {
             runCatching {
-                context.xposed.hook(holder.getDeclaredMethod(name, *types)).intercept { chain ->
+                context.intercept(holder.getDeclaredMethod(name, *types)) { chain ->
                     val canvas = chain.proceed()
                     val target = chain.thisObject as? SurfaceHolder
                     if (canvas is Canvas && target != null && enabled())
@@ -278,7 +290,14 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 SystemClock.uptimeMillis(),
             )
         synchronized(state) { state.policy.onFrameStarted(frame.width, frame.height, frame.nowMs) }
-        synchronized(holders) { if (!retired && holders[holder] === state) frames[canvas] = frame }
+        synchronized(holders) {
+            if (retired || context.health.suppressWork || holders[holder] !== state) return
+            // 未解錠のキャンバスが残り続けても、次の描画を永久に拒否しない。
+            if (frames.size >= WallpaperBudget.MAX_FRAMES && !frames.containsKey(canvas)) {
+                frames.values.minByOrNull { it.nowMs }?.let { frames.remove(it.canvas, it) }
+            }
+            frames[canvas] = frame
+        }
     }
 
     private fun hookCanvas(owner: Class<*>) {
@@ -290,7 +309,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         fun hook(name: String, vararg types: Class<*>) {
             // 継承したメソッドへの二重登録を避ける。
             val method = runCatching { owner.getDeclaredMethod(name, *types) }.getOrNull() ?: return
-            context.xposed.hook(method).intercept { chain ->
+            context.intercept(method) { chain ->
                 if (!observing) return@intercept chain.proceed()
                 val canvas = chain.thisObject as? Canvas ?: return@intercept chain.proceed()
                 val frame = frames[canvas] ?: return@intercept chain.proceed()
@@ -503,7 +522,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 paintAlpha = paintAlpha,
             )
         ) {
-            frame.capturedSource = bitmap
+            frame.capturedSource = WeakReference(bitmap)
         }
     }
 
@@ -519,15 +538,44 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 state.policy.onRealBitmapDrawn(frame.width, frame.height)
                 revision = ++state.cacheRevision
                 if (retired) return
-                captured = frame.capturedSource ?: return
+                captured = frame.capturedSource?.get() ?: return
                 state.prepareCopy(orientation, frame.width, frame.height, captured) ?: return
             }
-            // 大きな画像のコピー中も、メインスレッドのサイズ変更通知を通す。
-            val copied = copyToReusableSoftwareBitmap(captured) ?: return
-            synchronized(state) {
-                if (!retired && state.cacheRevision == revision) {
-                    state.storeCopy(orientation, CachedWallpaper(copied, key))
+            val config = if (captured.config == Bitmap.Config.RGB_565) Bitmap.Config.RGB_565
+                else Bitmap.Config.ARGB_8888
+            val size = WallpaperBudget.copySize(captured.width, captured.height,
+                if (config == Bitmap.Config.RGB_565) 2 else 4) ?: return
+            fun cachedBytes() = holders.values.sumOf { it.bytes() }
+            fun valid() = !retired && !context.health.suppressWork && holders[frame.holder] === state
+            synchronized(holders) {
+                if (!valid()) return
+                if (!budget.reserve(cachedBytes(), size)) {
+                    synchronized(state) { state.dropCopies() }
+                    if (!budget.reserve(cachedBytes(), size)) return
                 }
+            }
+
+            // 作成中はロックを離し、破棄済みのホルダーや旧世代へは書き戻さない。
+            var copied: Bitmap? = null
+            try {
+                if (!context.health.suppressWork && !captured.isRecycled) copied = captured.copy(config, false)
+            } catch (_: OutOfMemoryError) {
+                clearCaches()
+            } finally {
+                synchronized(holders) {
+                    budget.release(size)
+                    val bitmap = copied
+                    if (bitmap != null && valid() && budget.fits(cachedBytes(), bitmap.allocationByteCount.toLong())) {
+                        synchronized(state) {
+                            if (state.cacheRevision == revision) {
+                                state.storeCopy(orientation, CachedWallpaper(bitmap, key))
+                                copied = null
+                            }
+                        }
+                    }
+                }
+                // 公開していないコピーだけは描画中の参照が無いため直ちに解放できる。
+                copied?.recycle()
             }
             return
         }
@@ -575,16 +623,4 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             )
         }
     }
-
-    private fun copyToReusableSoftwareBitmap(source: Bitmap): Bitmap? =
-        runCatching {
-                if (source.isRecycled) return null
-                val targetConfig =
-                    when (source.config) {
-                        Bitmap.Config.RGB_565 -> Bitmap.Config.RGB_565
-                        else -> Bitmap.Config.ARGB_8888
-                    }
-                source.copy(targetConfig, false)
-            }
-            .getOrNull()
 }

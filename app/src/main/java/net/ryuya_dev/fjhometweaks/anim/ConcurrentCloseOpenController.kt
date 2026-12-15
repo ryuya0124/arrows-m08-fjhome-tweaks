@@ -56,17 +56,10 @@ internal object ConcurrentCloseOpenController {
     ): Boolean {
         if (Looper.myLooper() != main.looper) return false
         val previous = state.active
-        val opening =
-            targets.firstOrNull {
-                it.mode == RemoteAnimationTarget.MODE_OPENING &&
-                    it.leash?.isValid == true &&
-                    state.acceptsTask(
-                        it.taskId,
-                        closingTaskId,
-                        previous?.openingId,
-                    ) &&
-                    !isHome(it)
-            } ?: return false
+        val app = targets.singleOrNull { it.mode == RemoteAnimationTarget.MODE_OPENING }
+            ?.let(AppTarget::opening) ?: return false
+        val opening = app.target
+        if (!state.acceptsTask(opening.taskId, closingTaskId, previous?.openingId)) return false
         val leash = opening.leash ?: return false
         fun showOpening(layer: Int? = null) {
             if (!leash.isValid) return
@@ -89,13 +82,16 @@ internal object ConcurrentCloseOpenController {
         runCatching {
             main.removeCallbacks(session.watchdog)
             main.postDelayed(session.watchdog, WATCHDOG_MS)
+            val source = session.icon.view
+            val alpha = source.alpha
+            val visibility = source.visibility
             val animator = runCatching { createNativeAnimator(session.icon.view, opening) }
                 .onFailure { Log.w(TweaksConfig.LOG_TAG, "純正の起動アニメーターを生成できませんでした", it) }
                 .getOrNull()
             session.collectSurfaces(targets, opening, animator != null)
             safely("遷移情報のサーフェスを解放できませんでした") { transitionInfo?.releaseAllSurfaces() }
             session.playback.start(
-                animator?.let { NativeTask(it, leash) },
+                animator?.let { NativeTask(it, app, source, alpha, visibility, session::finish) },
                 onStart = { layer, reversed, previousFraction ->
                     val message = when {
                         animator == null ->
@@ -129,6 +125,11 @@ internal object ConcurrentCloseOpenController {
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
+    fun suspendSessions() {
+        val end = Runnable { state.suspendSessions(Session::finish) }
+        if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
+    }
+
     fun retire() {
         val end = Runnable { state.retire(Session::finish) }
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
@@ -140,14 +141,24 @@ internal object ConcurrentCloseOpenController {
 
     private class NativeTask(
         private val animator: Animator,
-        private val leash: SurfaceControl,
+        private val app: AppTarget,
+        private val source: View,
+        private val alpha: Float,
+        private val visibility: Int,
+        private val finishSession: () -> Unit,
     ) : ConcurrentOpeningAnimation {
+        private val leash = app.leash
         private val transaction = SurfaceControl.Transaction()
         private var closed = false
 
         private fun closeTransaction() {
             if (closed) return
             closed = true
+            safely("起動元の表示を復元できませんでした") {
+                source.alpha = alpha
+                source.visibility = visibility
+                source.invalidate()
+            }
             safely("描画トランザクションを閉じられませんでした") { transaction.close() }
         }
 
@@ -173,9 +184,11 @@ internal object ConcurrentCloseOpenController {
                 }
 
                 override fun onAnimationEnd(animation: Animator) {
-                    animation.removeListener(this)
                     try {
+                        animation.removeListener(this)
                         ended(cancelled)
+                    } catch (error: Throwable) {
+                        terminateAfterFailure(error)
                     } finally {
                         closeTransaction()
                     }
@@ -193,6 +206,15 @@ internal object ConcurrentCloseOpenController {
             }
         }
 
+        private fun terminateAfterFailure(error: Throwable) {
+            // 初回更新は開始処理内で同期実行されるため、切り替え完了後にセッションを閉じる。
+            Log.w(TweaksConfig.LOG_TAG, "アニメーターの更新または終了に失敗しました", error)
+            stopReverseDriver()
+            main.postAtFrontOfQueue {
+                safely("描画失敗後の終了処理に失敗しました") { finishSession() }
+            }
+        }
+
         override fun reverse(startFraction: Float): Boolean {
             val child = valueAnimator ?: return false
             if (!animator.isRunning || reverseDriver != null) return false
@@ -203,8 +225,11 @@ internal object ConcurrentCloseOpenController {
                 driver.duration = reverseOpenDurationMs(startFraction)
                 driver.interpolator = LinearInterpolator()
                 driver.addUpdateListener {
-                    val mapped = reverseOpenFraction(it.animatedValue as Float, startFraction)
-                    child.setCurrentFraction(mapped)
+                    if (closed || reverseDriver !== driver) return@addUpdateListener
+                    updateReverseFrame({
+                        val mapped = reverseOpenFraction(it.animatedValue as Float, startFraction)
+                        child.setCurrentFraction(mapped)
+                    }, ::terminateAfterFailure)
                 }
                 driver.addListener(object : AnimatorListenerAdapter() {
                     private var driverCancelled = false
@@ -214,14 +239,17 @@ internal object ConcurrentCloseOpenController {
                     }
 
                     override fun onAnimationEnd(animation: Animator) {
-                        animation.removeListener(this)
-                        driver.removeAllUpdateListeners()
-                        if (reverseDriver === animation) reverseDriver = null
-                        if (!driverCancelled) {
-                            // 純正の終了処理がサーフェスを解放する前にタスクを非表示にする。
-                            hide()
-                            this@NativeTask.cancel()
-                        }
+                        if (reverseDriver !== animation) return
+                        updateReverseFrame({
+                            animation.removeListener(this)
+                            driver.removeAllUpdateListeners()
+                            reverseDriver = null
+                            if (!driverCancelled) {
+                                // 純正の終了処理がサーフェスを解放する前にタスクを非表示にする。
+                                hide()
+                                this@NativeTask.cancel()
+                            }
+                        }, ::terminateAfterFailure)
                     }
                 })
                 reverseDriver = driver
@@ -235,7 +263,11 @@ internal object ConcurrentCloseOpenController {
         private fun stopReverseDriver() {
             val driver = reverseDriver ?: return
             reverseDriver = null
-            safely("逆再生用のアニメーターを取り消せませんでした") { driver.cancel() }
+            safely("逆再生用のアニメーターを取り消せませんでした") {
+                driver.removeAllUpdateListeners()
+                driver.removeAllListeners()
+                driver.cancel()
+            }
         }
 
         override fun hide() = safely("退出タスクを非表示にできませんでした") {
@@ -246,6 +278,12 @@ internal object ConcurrentCloseOpenController {
 
         override fun end() {
             stopReverseDriver()
+            safely("起動先のサーフェスを復元できませんでした") {
+                if (!closed) {
+                    transaction.restoreApp(app)
+                    transaction.apply()
+                }
+            }
             safely("純正の起動アニメーターを完了できませんでした") { animator.end() }
             closeTransaction()
         }

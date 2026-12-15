@@ -25,7 +25,7 @@ import org.luckypray.dexkit.DexKitBridge
  * OS・SDK・FjHome APK・split APK・モジュールバージョンのいずれかが更新されると自動的に再解析される。
  */
 object DexFeatureCache {
-    private const val CACHE_SCHEMA_VERSION = 1
+    private const val CACHE_SCHEMA_VERSION = 2
     private const val MAX_CACHE_ENTRIES = 24
     private const val STATE_READY = "ready"
     private const val STATE_MISSING = "missing"
@@ -76,6 +76,7 @@ object DexFeatureCache {
     fun resolveFeaturesBatch(
         scanners: Map<String, (DexKitBridge) -> Map<String, String>?>,
         target: TargetInfo,
+        canScan: () -> Boolean,
     ): Map<String, Map<String, String>> {
         val resolved = LinkedHashMap<String, Map<String, String>>()
         if (scanners.isEmpty()) return resolved
@@ -107,7 +108,7 @@ object DexFeatureCache {
             }
         }
 
-        if (missedFeatures.isEmpty()) return resolved
+        if (missedFeatures.isEmpty() || !canScan()) return resolved
 
         runCatching { ensureNativeLoaded() }
             .onFailure { error ->
@@ -117,9 +118,11 @@ object DexFeatureCache {
 
         val newDiskEntries = LinkedHashMap<String, CachedEntry>()
         runCatching {
+                if (!canScan()) return resolved
                 DexKitBridge.create(apk.path).use { bridge ->
                     bridge.setThreadNum(2)
                     for (featureId in missedFeatures) {
+                        if (!canScan()) return resolved
                         val scanner = scanners[featureId] ?: continue
                         val key = cacheKeys[featureId] ?: continue
                         runCatching { scanner(bridge) }
