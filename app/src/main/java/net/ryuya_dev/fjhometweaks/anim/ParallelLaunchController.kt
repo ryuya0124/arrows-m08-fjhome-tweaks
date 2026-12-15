@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import net.ryuya_dev.fjhometweaks.config.AnimationParams
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
 
@@ -107,7 +108,8 @@ internal object ParallelLaunchController {
         iconRect: Rect,
         health: RuntimeHealthGuard,
         iconFinder: IconFinder,
-    ): IRecentsAnimationRunner = Runner(view, Rect(iconRect), health, iconFinder)
+        paramsProvider: () -> AnimationParams = { AnimationParams.DEFAULT },
+    ): IRecentsAnimationRunner = Runner(view, Rect(iconRect), health, iconFinder, paramsProvider)
 
     fun ownsRunner(runner: IRecentsAnimationRunner) = runner is Runner && !runner.expired
 
@@ -116,6 +118,7 @@ internal object ParallelLaunchController {
         val icon: Rect,
         private val health: RuntimeHealthGuard,
         val iconFinder: IconFinder,
+        val paramsProvider: () -> AnimationParams,
     ) : IRecentsAnimationRunner.Stub() {
         private val createdAt = epoch.get()
         val expired get() = health.bypass || retired || createdAt != epoch.get()
@@ -293,7 +296,12 @@ internal object ParallelLaunchController {
         private var homeScale = 1f
         private var homeProgress = 0f
         private val watchdog = Runnable { finish(animator.target >= 0.5f) }
-        val animator: SpringProgressAnimator = SpringProgressAnimator(::renderSafely, ::settled)
+        private var params = runner.paramsProvider()
+        var animator: SpringProgressAnimator = newAnimator()
+            private set
+
+        private fun newAnimator() = SpringProgressAnimator(::renderSafely, ::settled, params = params)
+
         val gesture = Gesture(this)
         private var cleanedUp = false
         // 他の初期化に失敗してもネイティブ資源を残さないよう、最後に作成する。
@@ -441,6 +449,9 @@ internal object ParallelLaunchController {
             main.removeCallbacks(expireSwitch)
             opening = next
             gesture.reset()
+            animator.stop()
+            params = runner.paramsProvider()
+            animator = newAnimator()
             animator.startOpen()
             if (active === this) armWatchdog()
         }
@@ -466,7 +477,7 @@ internal object ParallelLaunchController {
             for (index in exitingTasks.indices) {
                 homeProgress = max(homeProgress, exitingTasks[index].motion.advance(frameTimeNanos))
             }
-            homeScale = if (homeTarget == null) 1f else homeScaleFor(homeProgress)
+            homeScale = if (homeTarget == null) 1f else homeScaleFor(homeProgress, params.openHomeScale)
             scaleRectAboutCenter(currentIcon, anchor, homeScale, scaledIcon)
             frame.open(
                 scaledIcon,
@@ -475,13 +486,15 @@ internal object ParallelLaunchController {
                 offsetX,
                 offsetY,
                 animator.scrubbing,
+                params,
             )
             renderExits(anchor)
             val corner = iconCorner(p)
             // アイコンの生成や描画に失敗した場合は、このフレームから代替の透明度を使う。
             ensureOverlay()
-            val changed = drawIcon(p, corner, anchor)
-            val alpha = openingAlpha(p, overlay != null)
+            val u = animator.timelineProgress
+            val changed = drawIcon(u, corner, anchor)
+            val alpha = openingAlpha(u, params)
             transaction.drawTask(
                 opening,
                 frame,
@@ -508,16 +521,18 @@ internal object ParallelLaunchController {
             overlay = FloatingIconOverlay.create(currentView)
         }
 
-        private fun drawIcon(p: Float, corner: Float, anchor: Rect): Boolean {
+        private fun drawIcon(u: Float, corner: Float, anchor: Rect): Boolean {
+            val alpha = overlayAlpha(u, params)
             overlay?.let {
                 try {
-                    return it.draw(p, overlayAlpha(p), frame.screenRect, corner, anchor, homeScale)
+                    return it.draw(
+                        u, alpha, params.openIconFadeEnd, frame.screenRect, corner, anchor, homeScale,
+                    )
                 } catch (error: Throwable) {
                     Log.w(TweaksConfig.LOG_TAG, "純正アイコンを透明度制御に切り替えます", error)
                     restoreIcon()
                 }
             }
-            val alpha = 1f - smoothstep(0.02f, 0.16f, p)
             if (currentView.alpha == alpha) return false
             currentView.alpha = alpha
             return true
@@ -619,7 +634,9 @@ internal object ParallelLaunchController {
                 }
                 home
                     ?.takeIf { it.leash?.isValid == true }
-                    ?.let { transaction.drawHome(it, if (commit) homeScaleFor(1f) else 1f, 98) }
+                    ?.let {
+                        transaction.drawHome(it, if (commit) homeScaleFor(1f, params.openHomeScale) else 1f, 98)
+                    }
                 LaunchMethods.commit(transaction, choreographer, null)
             } catch (error: Throwable) {
                 Log.w(TweaksConfig.LOG_TAG, "最終フレームを適用できませんでした", error)

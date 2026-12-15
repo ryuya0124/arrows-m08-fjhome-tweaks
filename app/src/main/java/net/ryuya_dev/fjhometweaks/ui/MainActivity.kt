@@ -85,7 +85,7 @@ class MainActivity : AppCompatActivity() {
         footerInfoView = findViewById(R.id.footer_info)
 
         setSupportActionBar(toolbar)
-        applyEdgeToEdgeInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         findViewById<MaterialButton>(R.id.btn_open_fjhome_info).setOnClickListener {
             openFjHomeAppInfo()
@@ -115,34 +115,6 @@ class MainActivity : AppCompatActivity() {
         GuardStatusStore.preferences(this).unregisterOnSharedPreferenceChangeListener(guardListener)
         VectorServiceHolder.detach(serviceListener)
         super.onStop()
-    }
-
-    /** Edge-to-Edge 表示時のシステムバー余白を適用する。 */
-    private fun applyEdgeToEdgeInsets() {
-        val scrollView = findViewById<View>(R.id.scroll_content)
-        val appBar = findViewById<View>(R.id.app_bar)
-        fun View.basePadding() = Rect(paddingLeft, paddingTop, paddingRight, paddingBottom)
-        val baseScroll = scrollView.basePadding()
-        val baseBar = appBar.basePadding()
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            appBar.setPadding(
-                baseBar.left + insets.left,
-                baseBar.top + insets.top,
-                baseBar.right + insets.right,
-                baseBar.bottom,
-            )
-            scrollView.setPadding(
-                baseScroll.left + insets.left,
-                baseScroll.top,
-                baseScroll.right + insets.right,
-                baseScroll.bottom + insets.bottom,
-            )
-            windowInsets
-        }
     }
 
     /** [TweakRegistry] からカテゴリ別の機能トグルカードを動的生成する。 */
@@ -186,6 +158,13 @@ class MainActivity : AppCompatActivity() {
                 tweakSwitches[descriptor.prefKey] = toggleSwitch
             }
 
+            if (categoryResId == R.string.category_animation) {
+                val details = inflater.inflate(R.layout.animation_settings_button, itemsHolder, false)
+                details.setOnClickListener {
+                    startActivity(Intent(this, AnimationSettingsActivity::class.java))
+                }
+                itemsHolder.addView(details)
+            }
             tweaksContainer.addView(categoryView)
         }
     }
@@ -425,5 +404,33 @@ class MainActivity : AppCompatActivity() {
                 Snackbar.make(rootContainer, R.string.error_open_app_info, Snackbar.LENGTH_SHORT)
                     .show()
             }
+    }
+}
+
+/** Edge-to-Edge 表示時のシステムバー余白を適用する。 */
+internal fun View.applyEdgeToEdgeInsets() {
+    val scrollView = findViewById<View>(R.id.scroll_content)
+    val appBar = findViewById<View>(R.id.app_bar)
+    fun View.basePadding() = Rect(paddingLeft, paddingTop, paddingRight, paddingBottom)
+    val baseScroll = scrollView.basePadding()
+    val baseBar = appBar.basePadding()
+
+    ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
+        val insets = windowInsets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        appBar.setPadding(
+            baseBar.left + insets.left,
+            baseBar.top + insets.top,
+            baseBar.right + insets.right,
+            baseBar.bottom,
+        )
+        scrollView.setPadding(
+            baseScroll.left + insets.left,
+            baseScroll.top,
+            baseScroll.right + insets.right,
+            baseScroll.bottom + insets.bottom,
+        )
+        windowInsets
     }
 }

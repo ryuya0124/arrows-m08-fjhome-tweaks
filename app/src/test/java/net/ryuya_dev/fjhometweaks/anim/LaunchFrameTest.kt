@@ -1,7 +1,7 @@
 package net.ryuya_dev.fjhometweaks.anim
 
+import net.ryuya_dev.fjhometweaks.config.AnimationParams
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,14 +41,19 @@ class LaunchFrameTest {
     }
 
     @Test
-    fun horizontalArcLeadsVerticalProgressWithoutReversal() {
+    fun defaultGeometryIsLinearAndPreviousArcIsSelectable() {
+        val old = AnimationParams(openAspectCurve = 0.35f, openHorizontalExponent = 1.30f)
+        assertEquals(0.4125f, aspectProgress(0.5f, old.openAspectCurve), 0.000001f)
+        assertEquals(0.593874f, horizontalProgress(0.5f, old.openHorizontalExponent), 0.000001f)
+        assertEquals(0.9f, homeScaleFor(0.5f, 0.8f), 0.000001f)
         assertEquals(0f, horizontalProgress(0f), 0f)
         assertEquals(1f, horizontalProgress(1f), 0f)
-        assertEquals(0.593874f, horizontalProgress(0.5f), 0.000001f)
         var previous = 0f
         for (index in 1..99) {
             val p = index / 100f
-            val x = horizontalProgress(p)
+            assertEquals(p, aspectProgress(p), 0f)
+            assertEquals(p, horizontalProgress(p), 0f)
+            val x = horizontalProgress(p, old.openHorizontalExponent)
             assertTrue(x > p && x > previous && x < 1f)
             previous = x
         }
@@ -79,35 +84,35 @@ class LaunchFrameTest {
     }
 
     @Test
-    fun overlayStaysOpaqueUntilAppCoversItInBothDirections() {
-        assertEquals(0f, openingAlpha(0.04f, true), 0f)
-        assertEquals(0.5f, openingAlpha(0.105f, true), 0.000001f)
-        assertEquals(1f, openingAlpha(0.17f, true), 0f)
-        assertEquals(1f, overlayAlpha(0.17f), 0f)
-        assertEquals(0.5f, overlayAlpha(0.195f), 0.000001f)
-        assertEquals(0f, overlayAlpha(0.22f), 0f)
-        for (index in 0..1000) {
-            val p = index / 1000f
-            val app = openingAlpha(p, true)
-            val icon = overlayAlpha(p)
-            assertEquals(0f, (1f - app) * (1f - icon), 0f)
+    fun iconAndWindowFollowLinearTime() {
+        assertEquals(0f, openingAlpha(0f), 0f)
+        assertEquals(0.753804f, openingAlpha(0.02f), 0.000001f)
+        assertEquals(0.875f, openingAlpha(31.25f / 650f), 0.000001f)
+        assertEquals(1f, openingAlpha(250f / 650f), 0f)
+        assertEquals(1f, overlayAlpha(0.02f), 0f)
+        assertEquals(0.2f, overlayAlpha(0.02f + 0.13f / 8f), 0.000001f)
+        assertEquals(0f, overlayAlpha(0.15f), 0f)
+        val custom = AnimationParams(openDurationMs = 800, openWindowAlphaDurationMs = 400,
+            openIconFadeStart = 0.25f, openIconFadeEnd = 0.5f)
+        assertEquals(0.875f, openingAlpha(0.0625f, custom), 0.000001f)
+        assertEquals(1f, overlayAlpha(0.25f, custom), 0f)
+        assertEquals(0f, overlayAlpha(0.5f, custom), 0f)
+        for (index in 1..1000) {
+            val u = index / 1000f
+            assertTrue(openingAlpha(u) >= openingAlpha((index - 1) / 1000f))
+            assertTrue(overlayAlpha(u) <= overlayAlpha((index - 1) / 1000f))
         }
     }
 
     @Test
-    fun exitKeepsActualOpeningAlphaBeforeFadingWithOrWithoutOverlay() {
-        assertEquals(0f, openingAlpha(0.01f, false), 0f)
-        assertEquals(0.5f, openingAlpha(0.065f, false), 0.000001f)
-        assertEquals(1f, openingAlpha(0.12f, false), 0f)
-        for (hasOverlay in listOf(false, true)) {
-            for (index in 0..1000) {
-                val alpha = openingAlpha(index / 1000f, hasOverlay)
-                assertEquals(alpha, exitAlpha(alpha, 0f), 0f)
-                assertEquals(alpha, exitAlpha(alpha, 0.35f), 0f)
-                assertEquals(alpha * 0.5f, exitAlpha(alpha, 0.645f), 0.000001f)
-                assertEquals(0f, exitAlpha(alpha, 0.94f), 0f)
-                assertEquals(0f, exitAlpha(alpha, 1f), 0f)
-            }
+    fun exitKeepsActualOpeningAlphaBeforeFading() {
+        for (index in 0..1000) {
+            val alpha = openingAlpha(index / 1000f)
+            assertEquals(alpha, exitAlpha(alpha, 0f), 0f)
+            assertEquals(alpha, exitAlpha(alpha, 0.35f), 0f)
+            assertEquals(alpha * 0.5f, exitAlpha(alpha, 0.645f), 0.000001f)
+            assertEquals(0f, exitAlpha(alpha, 0.94f), 0f)
+            assertEquals(0f, exitAlpha(alpha, 1f), 0f)
         }
     }
 

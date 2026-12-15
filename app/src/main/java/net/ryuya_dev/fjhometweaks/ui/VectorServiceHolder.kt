@@ -95,13 +95,17 @@ internal object VectorServiceHolder {
 
     fun triggerAutoHotReloadIfStale(force: Boolean = false) = inspect(force, null, null)
 
-    fun edit(action: (SharedPreferences) -> Unit, complete: (Boolean) -> Unit) =
-        inspect(false, action, complete)
+    fun edit(
+        action: (SharedPreferences) -> Unit,
+        finishAfterDetach: Boolean = false,
+        complete: (Boolean) -> Unit,
+    ) = inspect(false, action, complete, finishAfterDetach)
 
     private fun inspect(
         force: Boolean,
         action: ((SharedPreferences) -> Unit)?,
         complete: ((Boolean) -> Unit)?,
+        finishAfterDetach: Boolean = false,
     ) {
         // APK 置換や接続通知だけでは root を起動せず、次の画面表示で改めて確認する。
         val owner = screen ?: return
@@ -114,7 +118,9 @@ internal object VectorServiceHolder {
             val before = snapshot(service)
             val result = runCatching { VectorDiagnostics.inspect(owner.context, service) }
                 .getOrElse { VectorDiagnostics.Result(VectorSafetyState.UNKNOWN) }
-            if (!active()) return@execute
+            // 指を離した直後に画面を閉じても、同じ接続で検査開始済みの保存だけは完了させる。
+            val canFinish = finishAfterDetach && action != null && currentService === service
+            if (!active() && !canFinish) return@execute
             var success = false
             if (service != null && result.state.allowsOperations) {
                 if (action != null) {

@@ -5,6 +5,7 @@ import android.graphics.RectF
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import net.ryuya_dev.fjhometweaks.config.AnimationParams
 
 /** 画面上の描画矩形と、それを実現するサーフェス座標のクロップ・移動量。 */
 internal class LaunchFrame {
@@ -26,19 +27,23 @@ internal class LaunchFrame {
         offsetX: Float,
         offsetY: Float,
         scrubbing: Boolean,
+        params: AnimationParams = AnimationParams.DEFAULT,
     ) {
         val iconW = icon.width().coerceAtLeast(1f)
         val iconH = icon.height().coerceAtLeast(1f)
         val fullW = bounds.width().toFloat().coerceAtLeast(1f)
         val fullH = bounds.height().toFloat().coerceAtLeast(1f)
         val drawnWidth = lerp(iconW, fullW, p)
-        val aspect = lerp(iconH / iconW, fullH / fullW, lerp(p, p * p, 0.35f))
+        val aspect = lerp(iconH / iconW, fullH / fullW, aspectProgress(p, params.openAspectCurve))
         val drawnHeight =
             if (p == 1f) fullH else (drawnWidth * aspect).coerceIn(minOf(iconH, fullH), fullH)
         val offsetScale = if (scrubbing) 1f else smoothstep(0f, 0.45f, p)
         val centerX =
-            lerp(icon.centerX(), bounds.exactCenterX(), horizontalProgress(p)) +
-                offsetX * offsetScale
+            lerp(
+                icon.centerX(),
+                bounds.exactCenterX(),
+                horizontalProgress(p, params.openHorizontalExponent),
+            ) + offsetX * offsetScale
         val centerY = lerp(icon.centerY(), bounds.exactCenterY(), p) + offsetY * offsetScale
         screenRect.set(
             centerX - drawnWidth / 2f,
@@ -76,7 +81,11 @@ internal inline fun mapCrop(
     set(((width - cropW) * 0.5f).roundToInt(), 0, cropW, cropH, scale)
 }
 
-internal fun horizontalProgress(p: Float) = 1f - (1f - p).pow(1.30f)
+internal fun aspectProgress(p: Float, curve: Float = AnimationParams.DEFAULT.openAspectCurve) =
+    lerp(p, p * p, curve)
+
+internal fun horizontalProgress(p: Float, exponent: Float = AnimationParams.DEFAULT.openHorizontalExponent) =
+    if (exponent == 1f) p else 1f - (1f - p).pow(exponent)
 
 internal fun scaleAboutCenter(value: Float, center: Float, scale: Float) =
     center + (value - center) * scale
@@ -102,16 +111,19 @@ internal fun smoothstep(start: Float, end: Float, value: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-internal fun homeScaleFor(progress: Float) = lerp(1f, 0.95f, progress)
+internal fun homeScaleFor(progress: Float, minScale: Float = AnimationParams.DEFAULT.openHomeScale) =
+    lerp(1f, minScale, progress)
 
-private const val APP_OPAQUE_PROGRESS = 0.17f
-internal const val ICON_FADE_END = 0.22f
+/** 窓とアイコンの透明度は、位置の補間前の経過時間で決める。 */
+internal fun openingAlpha(u: Float, params: AnimationParams = AnimationParams.DEFAULT): Float {
+    val fraction = u * params.openDurationMs / params.openWindowAlphaDurationMs.toFloat()
+    return WINDOW_ALPHA_CURVE.sample(fraction.coerceIn(0f, 1f))
+}
 
-internal fun openingAlpha(p: Float, hasOverlay: Boolean) =
-    if (hasOverlay) smoothstep(0.04f, APP_OPAQUE_PROGRESS, p) else smoothstep(0.01f, 0.12f, p)
-
-/** 上層のアプリが不透明になってから下層のアイコンを消し、逆再生でも背景を透かさない。 */
-internal fun overlayAlpha(p: Float) = 1f - smoothstep(APP_OPAQUE_PROGRESS, ICON_FADE_END, p)
+internal fun overlayAlpha(u: Float, params: AnimationParams = AnimationParams.DEFAULT): Float {
+    val fraction = (u - params.openIconFadeStart) / (params.openIconFadeEnd - params.openIconFadeStart)
+    return 1f - ICON_FADE_CURVE.sample(fraction.coerceIn(0f, 1f))
+}
 
 internal fun exitAlpha(fromAlpha: Float, fraction: Float) =
     fromAlpha * (1f - smoothstep(0.35f, 0.94f, fraction))

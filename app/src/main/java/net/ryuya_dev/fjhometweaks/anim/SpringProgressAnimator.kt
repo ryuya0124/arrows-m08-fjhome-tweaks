@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
+import net.ryuya_dev.fjhometweaks.config.AnimationParams
 
 /** 区間の初期状態から直接解く。途中のフレーム数や丸め誤差を次の位置に持ち越さない。 */
 internal class SpringMotion(stiffness: Double, dampingRatio: Double) {
@@ -70,6 +71,7 @@ internal class SpringProgressAnimator(
     private val render: Renderer,
     private val settled: (Boolean) -> Unit,
     private val frames: Frames = MainFrames,
+    private val params: AnimationParams = AnimationParams.DEFAULT,
 ) : Choreographer.FrameCallback {
     fun interface Renderer {
         fun draw(progress: Float, x: Float, y: Float)
@@ -95,7 +97,15 @@ internal class SpringProgressAnimator(
             choreographer.removeFrameCallback(callback)
     }
 
-    // 60Hz と 120Hz の両方で半分まで約 83ms、静止まで約 350ms にそろえる。
+    private val openCurve = CubicBezierCurve(
+        params.openBezierX1, params.openBezierY1, params.openBezierX2, params.openBezierY2,
+    )
+    private val durationSeconds = params.openDurationMs / 1000.0
+    private var playingCurve = false
+    var timelineProgress = 0f
+        private set
+
+    // 通常起動中も位置と瞬間速度を記録し、割り込み時はここからバネを開始する。
     private val motion = SpringMotion(360.0, 0.925)
     private val horizontal = SpringMotion(460.0, 0.96)
     private val vertical = SpringMotion(460.0, 0.96)
@@ -125,16 +135,19 @@ internal class SpringProgressAnimator(
         get() = !running && !scrubbing
 
     fun startOpen() {
-        motion.reset(0f, 0f)
+        motion.reset(0f, (openCurve.slope(0f) / durationSeconds).toFloat())
+        timelineProgress = 0f
         horizontal.reset(0f, 0f)
         vertical.reset(0f, 0f)
         animateTo(1f)
+        playingCurve = true
         render.draw(progress, offsetX, offsetY)
     }
 
     fun beginScrub() {
         stop()
         scrubbing = true
+        timelineProgress = openCurve.inverse(progress)
         lastScrub = frames.uptimeMillis()
     }
 
@@ -145,6 +158,7 @@ internal class SpringProgressAnimator(
         horizontal.reset(x, ((x - offsetX) / dt).coerceIn(-4000f, 4000f))
         vertical.reset(y, ((y - offsetY) / dt).coerceIn(-4000f, 4000f))
         motion.reset(value.coerceIn(0f, 1f), 0f)
+        timelineProgress = openCurve.inverse(progress)
         lastScrub = now
         render.draw(progress, x, y)
     }
@@ -166,6 +180,7 @@ internal class SpringProgressAnimator(
     fun resumeOpen() = animateTo(1f)
 
     fun stop() {
+        playingCurve = false
         running = false
         scrubbing = false
         frames.remove(this)
@@ -189,13 +204,21 @@ internal class SpringProgressAnimator(
         lastFrameTimeNanos = frameTimeNanos
         val elapsedNanos = (frameTimeNanos - firstFrame).coerceAtLeast(0L)
         val seconds = elapsedNanos * 1e-9 + 1.0 / 120.0
-        motion.sample(seconds)
+        val reachedTarget = if (playingCurve) {
+            val u = (seconds / durationSeconds).coerceIn(0.0, 1.0).toFloat()
+            timelineProgress = u
+            motion.reset(openCurve.sample(u), (openCurve.slope(u) / durationSeconds).toFloat(), target)
+            u >= 1f
+        } else {
+            motion.sample(seconds)
+            timelineProgress = openCurve.inverse(progress.coerceIn(0f, 1f))
+            abs(progress - target) < 0.0025f * distance && abs(motion.velocity) < 0.05f * distance
+        }
         horizontal.sample(seconds)
         vertical.sample(seconds)
 
         if (
-            abs(progress - target) < 0.0025f * distance &&
-                abs(motion.velocity) < 0.05f * distance &&
+            reachedTarget &&
                 abs(offsetX) < 0.5f &&
                 abs(offsetY) < 0.5f &&
                 abs(horizontal.velocity) < 5f &&
@@ -203,6 +226,7 @@ internal class SpringProgressAnimator(
         ) {
             stop()
             motion.reset(target, 0f, target)
+            timelineProgress = target
             horizontal.reset(0f, 0f)
             vertical.reset(0f, 0f)
             settled(target >= 0.5f)

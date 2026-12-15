@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
+import net.ryuya_dev.fjhometweaks.config.AnimationParams
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
 
@@ -20,6 +21,8 @@ class HookContext(
     @Volatile private var restore = TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION
     @Volatile private var parallel = TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION
     @Volatile private var wallpaper = TweaksConfig.DEFAULT_MPW_RESIZE_FIX
+    @Volatile var animationParams = AnimationParams.DEFAULT
+        private set
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refresh() }
 
     init {
@@ -29,6 +32,7 @@ class HookContext(
 
     private fun refresh() {
         val prefs = remotePrefs ?: return
+        animationParams = AnimationParams.fromPreferences(prefs)
         runCatching {
             restore = prefs.getBoolean(TweaksConfig.KEY_RESTORE_OPEN_ANIMATION, TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION)
             parallel = prefs.getBoolean(TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION, TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION)

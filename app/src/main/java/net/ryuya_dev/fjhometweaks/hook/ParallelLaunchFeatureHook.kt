@@ -253,6 +253,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                                                 rect,
                                                 context.health,
                                                 ::findIconAt,
+                                                paramsProvider = { context.animationParams },
                                             )
                                         transition.setRecentsAnimationRunner(runner)
                                         transition.setRemoteTransition(
@@ -449,13 +450,14 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             loader.loadClass("com.android.launcher3.DeviceProfile"),
             PointF::class.java,
         )
+        val scale = rectAnim.getDeclaredField("mRectScaleAnim")
         val springs = arrayOf(
-            Triple(rectAnim.getDeclaredField("mRectScaleAnim"), 240f, 0.96f),
-            Triple(rectAnim.getDeclaredField("mRectXSpring"), 380f, 0.96f),
-            Triple(rectAnim.getDeclaredField("mRectYSpring"), 350f, 0.96f),
+            scale,
+            rectAnim.getDeclaredField("mRectXSpring"),
+            rectAnim.getDeclaredField("mRectYSpring"),
         )
-        for ((field, _) in springs) field.isAccessible = true
-        val getter = springs.first().first.type.getMethod("getSpring")
+        for (field in springs) field.isAccessible = true
+        val getter = scale.type.getMethod("getSpring")
         val forceType = getter.returnType
         val setStiffness = forceType.getMethod("setStiffness", Float::class.javaPrimitiveType)
         val setDamping = forceType.getMethod("setDampingRatio", Float::class.javaPrimitiveType)
@@ -466,9 +468,12 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             if (parallelAnimationEnabled(context)) {
                 runCatching {
                     var applied = false
-                    for ((field, stiffness, damping) in springs) {
+                    val params = context.animationParams
+                    for (field in springs) {
                         val animation = field.get(chain.thisObject) ?: continue
                         val force = getter.invoke(animation) ?: continue
+                        val stiffness = if (field === scale) params.closeScaleStiffness else params.closePosStiffness
+                        val damping = if (field === scale) params.closeScaleDamping else params.closePosDamping
                         setStiffness.invoke(force, stiffness)
                         setDamping.invoke(force, damping)
                         applied = true

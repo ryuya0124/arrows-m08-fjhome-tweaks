@@ -30,6 +30,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.AnimationSettingsActivity"
+            android:exported="false"
+            android:label="@string/animation_settings"
+            android:parentActivityName=".ui.MainActivity" />
+
         <!-- モジュール APK 更新直後に自動ホットリロードを補完実行するためのレシーバー -->
         <receiver
             android:name=".ui.PackageReplacedReceiver"

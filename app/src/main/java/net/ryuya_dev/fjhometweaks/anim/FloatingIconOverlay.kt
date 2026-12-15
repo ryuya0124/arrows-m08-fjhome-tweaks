@@ -25,14 +25,15 @@ private constructor(
     private var lastCorner = Float.NaN
 
     fun draw(
-        p: Float,
+        u: Float,
         alpha: Float,
+        fadeEnd: Float,
         bounds: RectF,
         corner: Float,
         home: Rect,
         scale: Float,
     ): Boolean {
-        if (p > ICON_FADE_END) {
+        if (u > fadeEnd) {
             if (icon.visibility == View.INVISIBLE) return false
             icon.visibility = View.INVISIBLE
             return true
@@ -49,7 +50,7 @@ private constructor(
         val localCorner = corner * inverse
         if (
             icon.visibility == View.VISIBLE &&
-                lastProgress == p &&
+                lastProgress == u &&
                 lastAlpha == alpha &&
                 lastCorner == localCorner &&
                 local.left == left &&
@@ -60,10 +61,10 @@ private constructor(
             return false
         if (icon.visibility != View.VISIBLE) icon.visibility = View.VISIBLE
         local.set(left, top, right, bottom)
-        lastProgress = p
+        lastProgress = u
         lastAlpha = alpha
         lastCorner = localCorner
-        LaunchMethods.updateIcon(api.update, icon, alpha, local, p, localCorner)
+        LaunchMethods.updateIcon(api.update, icon, alpha, local, u, localCorner)
         return true
     }
 
