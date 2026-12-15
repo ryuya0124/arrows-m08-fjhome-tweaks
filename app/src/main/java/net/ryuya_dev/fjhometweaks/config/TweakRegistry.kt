@@ -25,5 +25,13 @@ object TweakRegistry {
                 defaultEnabled = TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
                 liveApply = true,
             ),
+            TweakDescriptor(
+                prefKey = TweaksConfig.KEY_MPW_RESIZE_FIX,
+                categoryResId = R.string.category_wallpaper,
+                titleResId = R.string.tweak_mpw_resize_fix_title,
+                summaryResId = R.string.tweak_mpw_resize_fix_summary,
+                defaultEnabled = TweaksConfig.DEFAULT_MPW_RESIZE_FIX,
+                liveApply = true,
+            ),
         )
 }

@@ -1,11 +1,12 @@
 package net.ryuya_dev.fjhometweaks.hook
 
+import net.ryuya_dev.fjhometweaks.anim.matchesHomeType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RecentsFinishRollbackTest {
-    private class TaskInfo(val home: Boolean)
+    private class TaskInfo(val type: Int, val homeCategory: Boolean = false)
 
     private class TaskState(val mTaskInfo: TaskInfo?)
 
@@ -17,15 +18,16 @@ class RecentsFinishRollbackTest {
         var mOpeningTasks: ArrayList<TaskState>? = arrayListOf()
     }
 
-    private val home = TaskState(TaskInfo(true))
-    private val first = TaskState(TaskInfo(false))
-    private val second = TaskState(TaskInfo(false))
+    private val home = TaskState(TaskInfo(2))
+    private val first = TaskState(TaskInfo(1))
+    private val second = TaskState(TaskInfo(1))
     private val controller = RecentsController().apply {
         mPausingTasks = arrayListOf(home, first)
         mOpeningTasks = arrayListOf(second)
     }
     private val rollback = RecentsFinishRollback(RecentsController::class.java, TaskState::class.java) {
-        (it as TaskInfo).home
+        val info = it as TaskInfo
+        matchesHomeType(info.type, includeRecents = true) { info.homeCategory }
     }
 
     private fun finish(toHome: Boolean = false): Pair<Int, Int>? {
@@ -50,14 +52,23 @@ class RecentsFinishRollbackTest {
     }
 
     @Test fun switchedRollbackKeepsOnlyHomeAndCanRepeat() {
-        val recents = TaskState(TaskInfo(true))
-        val third = TaskState(TaskInfo(false))
+        val recents = TaskState(TaskInfo(3))
+        val third = TaskState(TaskInfo(1))
         controller.mPausingTasks!!.addAll(listOf(recents, third))
         assertEquals(2 to 2, finish())
         assertEquals(listOf(home, recents), controller.mPausingTasks)
         assertEquals(listOf(second, first, third), controller.mOpeningTasks)
         assertEquals(0, controller.mState)
         assertUnchanged()
+    }
+
+    @Test fun standardActivityCannotBeRetainedByHomeCategory() {
+        val addItem = TaskState(TaskInfo(1, homeCategory = true))
+        val unknown = TaskState(TaskInfo(0, homeCategory = true))
+        controller.mPausingTasks = arrayListOf(home, addItem, unknown)
+        assertEquals(1 to 2, finish())
+        assertEquals(listOf(home, unknown), controller.mPausingTasks)
+        assertEquals(listOf(second, addItem), controller.mOpeningTasks)
     }
 
     @Test fun switchedRollbackSkipsExistingOpeningEntry() {

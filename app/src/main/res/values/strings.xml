@@ -41,6 +41,10 @@
     <string name="tweak_parallel_launch_title">Parallel and reversible launch animation</string>
     <string name="tweak_parallel_launch_summary">With the restored launch animation enabled, swipe up while an app opens to return to Home.</string>
 
+    <string name="category_wallpaper">Wallpaper</string>
+    <string name="tweak_mpw_resize_fix_title">MultiplePictureWallpaper rotation and black screen fix</string>
+    <string name="tweak_mpw_resize_fix_summary">Reuse the last wallpaper during rotation to reduce black frames and stretching. Add MultiplePictureWallpaper to the module scope to use this option.</string>
+
     <string name="badge_live_apply">Live</string>
     <string name="badge_requires_restart">Restart FjHome</string>
 

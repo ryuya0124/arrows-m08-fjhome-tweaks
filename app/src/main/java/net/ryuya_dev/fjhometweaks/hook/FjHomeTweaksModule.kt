@@ -38,6 +38,7 @@ import net.ryuya_dev.fjhometweaks.guard.GuardStatusProvider
  * FjHome を再起動せずにモジュール更新を無停止で差し替えられる。
  */
 class FjHomeTweaksModule : XposedModule() {
+    @Volatile private var wallpaperHook: MultiplePictureWallpaperFeatureHook? = null
     private val hooksInitialized = AtomicBoolean(false)
     private val reloadGeneration = AtomicInteger(0)
     private val scheduledTasks = CopyOnWriteArrayList<ScheduledFuture<*>>()
@@ -77,6 +78,7 @@ class FjHomeTweaksModule : XposedModule() {
         when (hostPackageName) {
             TweaksConfig.TARGET_PACKAGE -> listOf(OpenAnimationFeatureHook(), ParallelLaunchFeatureHook())
             TweaksConfig.SYSTEMUI_PACKAGE -> listOf(SystemUiParallelAnimFeatureHook())
+            TweaksConfig.MPW_PACKAGE -> listOf(MultiplePictureWallpaperFeatureHook().also { wallpaperHook = it })
             else -> emptyList()
         }
 
@@ -110,6 +112,7 @@ class FjHomeTweaksModule : XposedModule() {
         val loader = hostClassLoader ?: return false
         reloadGeneration.incrementAndGet()
         cancelScheduledTasks()
+        wallpaperHook?.clearAllState()
         if (hostPackageName == TweaksConfig.TARGET_PACKAGE) {
             ParallelLaunchController.retire()
             ConcurrentCloseOpenController.retire()
@@ -260,6 +263,11 @@ class FjHomeTweaksModule : XposedModule() {
 
         // 1. キャッシュヒット分はメインスレッドをブロックせず即時フック適用
         for (featureHook in featureHooks) {
+            // 壁紙はフレームワークの型だけを使うため、初回描画前に登録する。
+            if (featureHook is MultiplePictureWallpaperFeatureHook) {
+                installFeatureSafely(featureHook, context, emptyMap(), "reflection")
+                continue
+            }
             val cached = DexFeatureCache.readCachedFeature(featureHook.featureId, targetInfo)
             if (cached != null) {
                 installFeatureSafely(

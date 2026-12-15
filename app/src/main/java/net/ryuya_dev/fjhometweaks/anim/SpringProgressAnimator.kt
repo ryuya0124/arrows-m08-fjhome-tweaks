@@ -3,17 +3,83 @@ package net.ryuya_dev.fjhometweaks.anim
 import android.os.SystemClock
 import android.view.Choreographer
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.sin
 import kotlin.math.sqrt
+
+/** 区間の初期状態から直接解く。途中のフレーム数や丸め誤差を次の位置に持ち越さない。 */
+internal class SpringMotion(stiffness: Double, dampingRatio: Double) {
+    private val decay = dampingRatio * sqrt(stiffness)
+    private val frequency = sqrt(stiffness * abs(1.0 - dampingRatio * dampingRatio))
+    private val underdamped = dampingRatio < 1.0
+    private val slowRoot = -stiffness / (decay + frequency)
+    private var displacement = 0.0
+    private var initialSpeed = 0.0
+    private var destination = 0.0
+    var position = 0f
+        private set
+
+    var velocity = 0f
+        private set
+
+    fun reset(value: Float, speed: Float, target: Float = 0f) {
+        destination = target.toDouble()
+        displacement = value.toDouble() - destination
+        initialSpeed = speed.toDouble()
+        position = value
+        velocity = speed
+    }
+
+    fun sample(seconds: Double) {
+        if (displacement == 0.0 && initialSpeed == 0.0) return
+        val x: Double
+        val v: Double
+        val slope = initialSpeed + decay * displacement
+        when {
+            frequency == 0.0 -> {
+                val envelope = exp(-decay * seconds)
+                x = envelope * (displacement + slope * seconds)
+                v = envelope * slope - decay * x
+            }
+            underdamped -> {
+                val envelope = exp(-decay * seconds)
+                val angle = frequency * seconds
+                val c = cos(angle)
+                val s = sin(angle)
+                x = envelope * (displacement * c + slope * s / frequency)
+                v = envelope * (slope * c - displacement * frequency * s) - decay * x
+            }
+            else -> {
+                // 過減衰では双曲線関数のオーバーフローを避け、負の実根を個別に評価する。
+                val fastRoot = -decay - frequency
+                val fastWeight = (slowRoot * displacement - initialSpeed) / (2.0 * frequency)
+                val slow = (displacement - fastWeight) * exp(slowRoot * seconds)
+                val fast = fastWeight * exp(fastRoot * seconds)
+                x = slow + fast
+                v = slowRoot * slow + fastRoot * fast
+            }
+        }
+        position = (destination + x).toFloat()
+        velocity = v.toFloat()
+    }
+}
 
 /** 起動進捗と指に追従する位置を同じフレーム時刻で積分する。メインスレッド専用。 */
 internal class SpringProgressAnimator(
-    private val render: (Float, Float, Float) -> Unit,
+    private val render: Renderer,
     private val settled: (Boolean) -> Unit,
     private val frames: Frames = MainFrames,
 ) : Choreographer.FrameCallback {
+    fun interface Renderer {
+        fun draw(progress: Float, x: Float, y: Float)
+    }
+
     interface Frames {
         fun uptimeMillis(): Long
+
         fun post(callback: Choreographer.FrameCallback)
+
         fun remove(callback: Choreographer.FrameCallback)
     }
 
@@ -21,44 +87,49 @@ internal class SpringProgressAnimator(
         private val choreographer = Choreographer.getInstance()
 
         override fun uptimeMillis() = SystemClock.uptimeMillis()
-        override fun post(callback: Choreographer.FrameCallback) = choreographer.postFrameCallback(callback)
-        override fun remove(callback: Choreographer.FrameCallback) = choreographer.removeFrameCallback(callback)
+
+        override fun post(callback: Choreographer.FrameCallback) =
+            choreographer.postFrameCallback(callback)
+
+        override fun remove(callback: Choreographer.FrameCallback) =
+            choreographer.removeFrameCallback(callback)
     }
 
-    var progress = 0f
-        private set
+    // 60Hz と 120Hz の両方で半分まで約 83ms、静止まで約 350ms にそろえる。
+    private val motion = SpringMotion(360.0, 0.925)
+    private val horizontal = SpringMotion(460.0, 0.96)
+    private val vertical = SpringMotion(460.0, 0.96)
+    val progress
+        get() = motion.position
+
+    val offsetX
+        get() = horizontal.position
+
+    val offsetY
+        get() = vertical.position
 
     var target = 1f
-        private set
-
-    var offsetX = 0f
-        private set
-
-    var offsetY = 0f
         private set
 
     var scrubbing = false
         private set
 
-    private var velocity = 0f
-    private var velocityX = 0f
-    private var velocityY = 0f
-    private var lastFrame = 0L
+    var lastFrameTimeNanos = 0L
+        private set
+
+    private var firstFrame = -1L
     private var lastScrub = 0L
     private var running = false
-
+    private var distance = 1f
     val atRest
         get() = !running && !scrubbing
 
     fun startOpen() {
-        progress = 0f
-        velocity = 0f
-        offsetX = 0f
-        offsetY = 0f
-        velocityX = 0f
-        velocityY = 0f
+        motion.reset(0f, 0f)
+        horizontal.reset(0f, 0f)
+        vertical.reset(0f, 0f)
         animateTo(1f)
-        render(progress, offsetX, offsetY)
+        render.draw(progress, offsetX, offsetY)
     }
 
     fun beginScrub() {
@@ -71,23 +142,21 @@ internal class SpringProgressAnimator(
         if (!scrubbing) return
         val now = frames.uptimeMillis()
         val dt = (now - lastScrub).coerceAtLeast(1L) / 1000f
-        velocityX = ((x - offsetX) / dt).coerceIn(-4000f, 4000f)
-        velocityY = ((y - offsetY) / dt).coerceIn(-4000f, 4000f)
-        progress = value.coerceIn(0f, 1f)
-        offsetX = x
-        offsetY = y
+        horizontal.reset(x, ((x - offsetX) / dt).coerceIn(-4000f, 4000f))
+        vertical.reset(y, ((y - offsetY) / dt).coerceIn(-4000f, 4000f))
+        motion.reset(value.coerceIn(0f, 1f), 0f)
         lastScrub = now
-        render(progress, x, y)
+        render.draw(progress, x, y)
     }
 
     fun endScrub(velocityProgressPerSec: Float, velocityYPxPerSec: Float) {
         if (!scrubbing) return
-        // 行き先は指の速さで決め、バネに引き継ぐ初速だけを抑える。
         val toHome = velocityYPxPerSec < -600f || velocityProgressPerSec < -1.2f || progress < 0.55f
-        velocity =
-            if (toHome) (velocityProgressPerSec * 0.25f).coerceIn(-0.8f, 0.2f)
-            else (velocityProgressPerSec * 0.5f).coerceIn(-0.5f, 2.0f)
-        animateTo(if (toHome) 0f else 1f)
+        // フリックの向きはそのまま使い、残距離に比例して初速を抑える。
+        val speed =
+            if (toHome) (velocityProgressPerSec * 0.10f).coerceIn(-0.4f, 0.2f) * progress
+            else (velocityProgressPerSec * 0.5f).coerceIn(-0.5f, 2f) * (1f - progress)
+        animateTo(if (toHome) 0f else 1f, speed)
     }
 
     fun reverseToHome() = animateTo(0f)
@@ -100,53 +169,43 @@ internal class SpringProgressAnimator(
         frames.remove(this)
     }
 
-    private fun animateTo(destination: Float) {
+    private fun animateTo(destination: Float, speed: Float = motion.velocity) {
         stop()
         target = destination
-        lastFrame = 0L
+        distance = abs(progress - target).coerceIn(0.25f, 1f)
+        motion.reset(progress, speed, target)
+        horizontal.reset(offsetX, horizontal.velocity)
+        vertical.reset(offsetY, vertical.velocity)
+        firstFrame = -1L
         running = true
         frames.post(this)
     }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
-        val dt =
-            if (lastFrame == 0L) 0.001f
-            else ((frameTimeNanos - lastFrame) * 1e-9f).coerceIn(0.001f, 0.032f)
-        lastFrame = frameTimeNanos
-        velocity += acceleration(progress - target, velocity, PROGRESS_STIFFNESS, PROGRESS_DAMPING) * dt
-        velocityX += acceleration(offsetX, velocityX, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
-        velocityY += acceleration(offsetY, velocityY, OFFSET_STIFFNESS, OFFSET_DAMPING) * dt
-        progress = (progress + velocity * dt).coerceIn(0f, 1f)
-        offsetX += velocityX * dt
-        offsetY += velocityY * dt
+        if (firstFrame < 0L) firstFrame = frameTimeNanos
+        lastFrameTimeNanos = frameTimeNanos
+        val seconds = (frameTimeNanos - firstFrame) * 1e-9 + 1.0 / 120.0
+        motion.sample(seconds)
+        horizontal.sample(seconds)
+        vertical.sample(seconds)
 
         if (
-            abs(progress - target) < 0.001f &&
-                abs(velocity) < 0.02f &&
+            abs(progress - target) < 0.0025f * distance &&
+                abs(motion.velocity) < 0.05f * distance &&
                 abs(offsetX) < 0.5f &&
                 abs(offsetY) < 0.5f &&
-                abs(velocityX) < 5f &&
-                abs(velocityY) < 5f
+                abs(horizontal.velocity) < 5f &&
+                abs(vertical.velocity) < 5f
         ) {
             stop()
-            progress = target
-            offsetX = 0f
-            offsetY = 0f
+            motion.reset(target, 0f, target)
+            horizontal.reset(0f, 0f)
+            vertical.reset(0f, 0f)
             settled(target >= 0.5f)
         } else {
-            render(progress, offsetX, offsetY)
+            render.draw(progress, offsetX, offsetY)
             if (running) frames.post(this)
         }
-    }
-
-    private fun acceleration(displacement: Float, speed: Float, stiffness: Float, damping: Float) =
-        -stiffness * displacement - damping * speed
-
-    private companion object {
-        const val PROGRESS_STIFFNESS = 340f
-        val PROGRESS_DAMPING = 2f * 0.90f * sqrt(PROGRESS_STIFFNESS)
-        const val OFFSET_STIFFNESS = 420f
-        val OFFSET_DAMPING = 2f * 0.92f * sqrt(OFFSET_STIFFNESS)
     }
 }

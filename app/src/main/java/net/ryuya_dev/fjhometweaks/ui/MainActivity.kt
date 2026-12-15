@@ -208,7 +208,7 @@ class MainActivity : AppCompatActivity() {
                 )
 
             val inScope =
-                runCatching { service.scope.containsAll(TweaksConfig.scopePackages) }
+                runCatching { service.scope.containsAll(TweaksConfig.requiredScopePackages) }
                     .getOrDefault(false)
             statusDetailView.text =
                 getString(
@@ -223,9 +223,12 @@ class MainActivity : AppCompatActivity() {
                 if (targets == null) {
                     getString(R.string.target_status_unknown)
                 } else {
-                    listOf(
+                    val wallpaper = targets[TweaksConfig.MPW_PACKAGE] ?: targets.entries
+                        .firstOrNull { it.key.startsWith(TweaksConfig.MPW_PACKAGE + ":") }?.value
+                    listOfNotNull(
                         formatTargetStatus("FjHome", targets[TweaksConfig.TARGET_PACKAGE]),
                         formatTargetStatus("SystemUI", targets[TweaksConfig.SYSTEMUI_PACKAGE]),
+                        wallpaper?.let { formatTargetStatus("MultiplePictureWallpaper", it) },
                     ).joinToString("\n")
                 }
             if (targets?.values?.any { it.state == HookedTarget.State.STALE } == true) {

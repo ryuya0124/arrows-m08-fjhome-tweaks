@@ -1,7 +1,7 @@
 package net.ryuya_dev.fjhometweaks.anim
 
 import android.view.Choreographer
-import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -23,7 +23,8 @@ class SpringProgressAnimatorTest {
             if (this.callback === callback) this.callback = null
         }
 
-        fun tick(): Int {
+        fun tick(skip: Int = 0): Int {
+            frame += skip
             val next = checkNotNull(callback)
             callback = null
             val nanos = frame++ * 1_000_000_000L / hz
@@ -69,24 +70,25 @@ class SpringProgressAnimatorTest {
 
     private data class Times(val half: Int, val ninety: Int, val ninetyFive: Int, val settle: Int)
 
-    @Test fun reverseCloseMatchesOpeningAtBothFrameRates() {
+    @Test
+    fun reverseCloseMatchesOpeningAtBothFrameRates() {
         for (hz in listOf(60, 120)) {
             val opening = Run(hz).apply { animator.startOpen() }.measure()
             println("${hz}Hz open $opening")
-            assertTrue(opening.ninety >= 175)
-            assertTrue(opening.settle >= 400)
+            assertTrue(opening.half in 80..95)
+            assertTrue(opening.ninety in 175..210)
+            assertTrue(opening.settle in 320..360)
+            assertEquals(Times(83, 183, 217, 350), opening)
             for (speed in listOf(-2f, -8f)) {
                 val closing = Run(hz).apply { close(speed) }.measure()
                 println("${hz}Hz close v=$speed $closing")
-                assertTrue(abs(opening.half - closing.half) <= 17)
-                assertTrue(abs(opening.ninety - closing.ninety) <= 25)
-                assertTrue(abs(opening.ninetyFive - closing.ninetyFive) <= 17)
-                assertTrue(abs(opening.settle - closing.settle) <= 35)
+                assertEquals(opening, closing)
             }
         }
     }
 
-    @Test fun fastFlickSelectsHomeAndCapsInitialSpeed() {
+    @Test
+    fun fastFlickSelectsHomeAndCapsInitialSpeed() {
         fun firstProgress(speed: Float): Float {
             val run = Run(60)
             run.close(speed)
@@ -95,12 +97,14 @@ class SpringProgressAnimatorTest {
         }
 
         val fast = firstProgress(-8f)
-        assertTrue(fast in 0.748f..0.749f)
+        // 初回も 120Hz の 1 フレーム分進む。強いフリック同士では同じ初速になる。
+        assertEquals(0.739335f, fast, 0.000001f)
         assertEquals(fast, firstProgress(-80f), 0f)
         assertTrue(firstProgress(-2f) > fast)
     }
 
-    @Test fun resumeOpenSettlesFromPartialClose() {
+    @Test
+    fun resumeOpenSettlesFromPartialClose() {
         val run = Run(60)
         run.close(-8f)
         repeat(5) { run.frames.tick() }
@@ -111,5 +115,69 @@ class SpringProgressAnimatorTest {
         run.measure()
         assertEquals(true, run.committed)
         assertEquals(1f, run.animator.progress, 0f)
+    }
+
+    @Test
+    fun firstFrameFollowsImmediateZeroProgressDraw() {
+        val frames = Frames(120)
+        val samples = mutableListOf<Float>()
+        val animator = SpringProgressAnimator({ p, _, _ -> samples.add(p) }, {}, frames)
+        animator.startOpen()
+        assertEquals(listOf(0f), samples)
+        frames.tick()
+        assertEquals(1_000_000_000L, animator.lastFrameTimeNanos)
+        assertEquals(0.011342f, samples.last(), 0.000001f)
+    }
+
+    @Test
+    fun sameTimelineAtEveryRefreshRateAndAfterDroppedFrames() {
+        fun sample(hz: Int, drop: Boolean, scrub: Boolean): List<Float> {
+            val run = Run(hz)
+            run.animator.startOpen()
+            if (scrub) {
+                run.animator.beginScrub()
+                run.animator.updateScrub(0.75f, 40f, -130f)
+                run.animator.endScrub(-2f, -900f)
+            }
+            run.frames.tick()
+            // 1/6 秒はすべてのリフレッシュレートでフレーム境界になる。
+            if (drop) run.frames.tick(hz / 6 - 1) else repeat(hz / 6) { run.frames.tick() }
+            assertEquals(1_166_666_666L, run.animator.lastFrameTimeNanos)
+            return listOf(run.animator.progress, run.animator.offsetX, run.animator.offsetY)
+        }
+        for (scrub in listOf(false, true)) {
+            val expected = sample(60, false, scrub)
+            for (hz in listOf(60, 90, 120, 144)) {
+                assertEquals(expected, sample(hz, false, scrub))
+                assertEquals(expected, sample(hz, true, scrub))
+            }
+        }
+    }
+
+    @Test
+    fun criticalAndOverdampedSolutionsStayFinite() {
+        val critical = SpringMotion(100.0, 1.0)
+        critical.reset(1f, -2f)
+        critical.sample(0.1)
+        assertEquals(1.8 * exp(-1.0), critical.position.toDouble(), 1e-6)
+        assertEquals(-10.0 * exp(-1.0), critical.velocity.toDouble(), 1e-6)
+        val overdamped = SpringMotion(100.0, 1.25)
+        overdamped.reset(1f, -5f)
+        overdamped.sample(0.2)
+        assertEquals(exp(-1.0), overdamped.position.toDouble(), 1e-6)
+        assertEquals(-5.0 * exp(-1.0), overdamped.velocity.toDouble(), 1e-6)
+        overdamped.sample(1000.0)
+        assertEquals(0f, overdamped.position, 0f)
+        assertEquals(0f, overdamped.velocity, 0f)
+    }
+
+    @Test
+    fun droppedFrameCanSettleWithoutCatchingUp() {
+        val run = Run(120)
+        run.animator.startOpen()
+        run.frames.tick()
+        run.frames.tick(60)
+        assertTrue(run.animator.atRest)
+        assertEquals(true, run.committed)
     }
 }

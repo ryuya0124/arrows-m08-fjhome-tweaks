@@ -79,7 +79,8 @@ internal object ConcurrentCloseOpenController {
         // ここから先は純正へ引数を戻さず、描画に失敗しても終了通知を一度だけ送る。
         session.openingId = opening.taskId
         runCatching {
-            if (previous == null) main.postDelayed(session.watchdog, WATCHDOG_MS)
+            main.removeCallbacks(session.watchdog)
+            main.postDelayed(session.watchdog, WATCHDOG_MS)
             val animator = runCatching { createNativeAnimator(session.icon.view, opening) }
                 .onFailure { Log.w(TweaksConfig.LOG_TAG, "純正の起動アニメーターを生成できませんでした", it) }
                 .getOrNull()
@@ -116,7 +117,12 @@ internal object ConcurrentCloseOpenController {
     }
 
     fun onHandlerEnded(handler: Any) {
-        val end = Runnable { state.onHandlerEnded(handler) { it.cleanup() } }
+        val end = Runnable {
+            state.onHandlerEnded(handler) {
+                Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_ABORTED task=${it.openingId}")
+                it.cleanup()
+            }
+        }
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
@@ -133,6 +139,15 @@ internal object ConcurrentCloseOpenController {
         private val animator: Animator,
         private val leash: SurfaceControl,
     ) : ConcurrentOpeningAnimation {
+        private val transaction = SurfaceControl.Transaction()
+        private var closed = false
+
+        private fun closeTransaction() {
+            if (closed) return
+            closed = true
+            transaction.close()
+        }
+
         private var reverseDriver: ValueAnimator? = null
         private val valueAnimator: ValueAnimator?
             get() = when (animator) {
@@ -153,13 +168,15 @@ internal object ConcurrentCloseOpenController {
 
                 override fun onAnimationEnd(animation: Animator) {
                     animation.removeListener(this)
-                    ended(cancelled)
+                    try {
+                        ended(cancelled)
+                    } finally {
+                        closeTransaction()
+                    }
                 }
             })
             // マージ直後のタスクは非表示なので、純正の初回描画までは透明のまま前面に置く。
-            SurfaceControl.Transaction().use {
-                it.setLayer(leash, layer).setAlpha(leash, 0f).setVisibility(leash, true).apply()
-            }
+            transaction.setLayer(leash, layer).setAlpha(leash, 0f).setVisibility(leash, true).apply()
             animator.start()
         }
 
@@ -190,7 +207,7 @@ internal object ConcurrentCloseOpenController {
                         if (!driverCancelled) {
                             // 純正の終了処理がサーフェスを解放する前にタスクを非表示にする。
                             hide()
-                            safely("純正の起動アニメーターを取り消せませんでした") { animator.cancel() }
+                            this@NativeTask.cancel()
                         }
                     }
                 })
@@ -209,19 +226,21 @@ internal object ConcurrentCloseOpenController {
         }
 
         override fun hide() = safely("退出タスクを非表示にできませんでした") {
-            if (leash.isValid) SurfaceControl.Transaction().use {
-                it.setAlpha(leash, 0f).setVisibility(leash, false).apply()
+            if (!closed && leash.isValid) {
+                transaction.setAlpha(leash, 0f).setVisibility(leash, false).apply()
             }
         }
 
         override fun end() {
             stopReverseDriver()
             safely("純正の起動アニメーターを完了できませんでした") { animator.end() }
+            closeTransaction()
         }
 
         override fun cancel() {
             stopReverseDriver()
             safely("純正の起動アニメーターを取り消せませんでした") { animator.cancel() }
+            closeTransaction()
         }
     }
 

@@ -1,30 +1,38 @@
 package net.ryuya_dev.fjhometweaks.anim
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.view.RemoteAnimationTarget
 import android.view.SurfaceControl
-import net.ryuya_dev.fjhometweaks.config.TweaksConfig
+import android.view.SurfaceControl.Transaction
 
-private val cornerMethod =
-    runCatching {
-            SurfaceControl.Transaction::class
-                .java
-                .getMethod(
-                    "setCornerRadius",
-                    SurfaceControl::class.java,
-                    Float::class.javaPrimitiveType,
-                )
-        }
+private val activityTypeField =
+    runCatching { ActivityManager.RunningTaskInfo::class.java.getField("topActivityType") }
         .getOrNull()
 
-private val matrixMethod =
-    runCatching {
-            val scalar = Float::class.javaPrimitiveType
-            SurfaceControl.Transaction::class
-                .java
-                .getMethod("setMatrix", SurfaceControl::class.java, scalar, scalar, scalar, scalar)
-        }
-        .getOrNull()
+/** 同一パッケージのアイテム追加画面などは通常タスクとして扱う。 */
+internal inline fun matchesHomeType(
+    type: Int?,
+    includeRecents: Boolean,
+    hasHomeCategory: () -> Boolean,
+) =
+    when (type) {
+        2 -> true
+        3 -> includeRecents
+        null,
+        0 -> hasHomeCategory()
+        else -> false
+    }
+
+internal fun isHomeTask(task: ActivityManager.RunningTaskInfo, includeRecents: Boolean): Boolean {
+    val type = runCatching { activityTypeField?.getInt(task) }.getOrNull()
+    return matchesHomeType(type, includeRecents) {
+        task.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
+    }
+}
+
+internal fun isHome(target: RemoteAnimationTarget): Boolean =
+    target.taskInfo?.let { isHomeTask(it, includeRecents = false) } == true
 
 internal fun collectLaunchSurfaces(
     surfaces: MutableSet<SurfaceControl>,
@@ -36,34 +44,48 @@ internal fun collectLaunchSurfaces(
     }
 }
 
-internal fun isHome(target: RemoteAnimationTarget): Boolean {
-    val task = target.taskInfo ?: return false
-    return task.baseActivity?.packageName == TweaksConfig.TARGET_PACKAGE ||
-        task.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
+private val RemoteAnimationTarget.localX
+    get() = localBounds?.left ?: position?.x ?: screenSpaceBounds.left
+private val RemoteAnimationTarget.localY
+    get() = localBounds?.top ?: position?.y ?: screenSpaceBounds.top
+
+internal fun Transaction.drawHome(target: RemoteAnimationTarget, scale: Float, layer: Int) {
+    val leash = target.leash
+    val bounds = target.screenSpaceBounds
+    LaunchMethods.scale(this, leash, scale)
+    setPosition(
+            leash,
+            target.localX + bounds.width() * (1f - scale) / 2f,
+            target.localY + bounds.height() * (1f - scale) / 2f,
+        )
+        .setVisibility(leash, true)
+        .setLayer(leash, layer)
+        .setAlpha(leash, 1f)
 }
 
-internal fun SurfaceControl.Transaction.drawTask(
+internal fun Transaction.drawTask(
     target: RemoteAnimationTarget,
     geometry: LaunchFrame,
     corner: Float,
     alpha: Float,
     layer: Int,
+    shadow: Float,
 ) {
     val bounds = target.screenSpaceBounds
-    val rootX = bounds.left - (target.localBounds?.left ?: target.position?.x ?: bounds.left)
-    val rootY = bounds.top - (target.localBounds?.top ?: target.position?.y ?: bounds.top)
-    geometry.mapToSurface(bounds, rootX, rootY)
+    geometry.mapToSurface(bounds, bounds.left - target.localX, bounds.top - target.localY)
     val leash = target.leash
-    setLaunchScale(leash, geometry.scale)
+    LaunchMethods.scale(this, leash, geometry.scale)
     setPosition(leash, geometry.posX, geometry.posY)
         .setCrop(leash, geometry.crop)
         .setAlpha(leash, alpha)
         .setVisibility(leash, true)
         .setLayer(leash, layer)
-    cornerMethod?.invoke(this, leash, corner / geometry.scale)
+    LaunchMethods.corner(this, leash, corner / geometry.scale)
+    LaunchMethods.shadow(this, leash, shadow)
 }
 
-internal fun SurfaceControl.Transaction.setLaunchScale(leash: SurfaceControl, scale: Float) {
-    if (matrixMethod != null) matrixMethod.invoke(this, leash, scale, 0f, 0f, scale)
-    else setScale(leash, scale, scale)
+internal fun Transaction.hideTask(leash: SurfaceControl) {
+    if (!leash.isValid) return
+    LaunchMethods.shadow(this, leash, 0f)
+    setAlpha(leash, 0f).setVisibility(leash, false)
 }

@@ -8,7 +8,12 @@ object TweaksConfig {
     const val TARGET_PACKAGE = "com.fujitsu.mobile_phone.fjhome"
 
     const val SYSTEMUI_PACKAGE = "com.android.systemui"
-    val scopePackages = setOf(TARGET_PACKAGE, SYSTEMUI_PACKAGE)
+    const val MPW_PACKAGE = "jp.kamesan.android.multiple_picture_wallpaper_2"
+    val requiredScopePackages = setOf(TARGET_PACKAGE, SYSTEMUI_PACKAGE)
+    val scopePackages = requiredScopePackages + MPW_PACKAGE
+
+    const val KEY_MPW_RESIZE_FIX = "mpw_resize_fix"
+    const val DEFAULT_MPW_RESIZE_FIX = true
 
     const val KEY_PARALLEL_LAUNCH_ANIMATION = "parallel_launch_animation"
     const val DEFAULT_PARALLEL_LAUNCH_ANIMATION = true

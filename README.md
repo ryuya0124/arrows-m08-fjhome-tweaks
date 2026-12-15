@@ -11,9 +11,14 @@ Material 3 の設定画面から各拡張機能を個別 ON/OFF でき、`libxpo
   - 純正 `FjHome.apk` の `QuickstepTransitionManager.getActivityLaunchOptions(View, ItemInfo)` で `ClipReveal` に差し替えられている AOSP Quickstep 標準のアイコン起点起動アニメーション（`QuickstepLaunch`）を復活させます。
   - 設定画面でスイッチを切り替えると、`arrowsホーム` の再起動なしで次のアプリアイコンタップから即座に反映されます。
 - **並列・割り込み対応アプリ起動アニメーション**（`即時反映`）
-  - One UI 風にアプリとホームのライブサーフェスを並列描画します。起動途中に画面下端から上へスワイプすると、指の動きに合わせてアニメーションをスクラブし、そのまま逆再生でホームへ戻れます。
+  - One UI 風にアプリとホームのライブサーフェスを並列描画します。`MethodHandle.invokeExact` によるゼロアロケーション描画・VSync / RenderThread 同期・解析解バネ・純正 `FloatingIconView` による不透明モーフィング・ホーム縮小連動のアイコン座標補正・上端アンカークロップ・弧軌跡・ソフトシャドウを備えています。
+  - 起動途中に画面下端から上へスワイプすると、指の動きに合わせてアニメーションをスクラブし、そのまま逆再生でホームへ戻れます。
   - 逆再生中に同じアイコンを再タップするとアプリを開き直せます。別のアプリアイコンをタップすると、元のアプリを縮めながら次のアプリを開き、2 タスクを同時に切り替えます。
   - アプリをホームへ閉じるアニメーションの再生中に別のアプリアイコンをタップすると、閉じアニメーションを継続したまま純正のアイコン起点起動アニメーション（`QuickstepTransitionManager` + `FloatingIconView`）で次のアプリを同時再生し、さらに別アプリへ連続切替（元アイコンへの逆再生を伴う）することもできます。
+
+### 壁紙
+- **MultiplePictureWallpaper 回転・黒画面対策**（`即時反映`）
+  - `MultiplePictureWallpaper`（`jp.kamesan.android.multiple_picture_wallpaper_2`）利用時、画面回転やサーフェスサイズ変更に伴う一時的な黒画面暗転やアスペクト比歪みによる引き伸ばしをキャッシュ壁紙と CenterCrop で抑制します（任意スコープ：未インストール端末では読み込まれません）。
 
 ## アプデ耐性・ホットリロード・安全性・軽量化
 
@@ -33,7 +38,7 @@ Material 3 の設定画面から各拡張機能を個別 ON/OFF でき、`libxpo
 
 - 端末: FCNT arrows Alpha（M08 / Android 16 / SDK 36 / arm64-v8a）
 - フレームワーク: **Vector**（libxposed **API 102** / ホットリロード対応）
-- 対象スコープ: `com.fujitsu.mobile_phone.fjhome`、`com.android.systemui`（`staticScope=true` で自動固定）
+- 対象スコープ: `com.fujitsu.mobile_phone.fjhome`、`com.android.systemui`（任意: `jp.kamesan.android.multiple_picture_wallpaper_2`、`staticScope=true`）
 
 ## インストールと有効化
 

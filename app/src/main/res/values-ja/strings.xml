@@ -41,6 +41,10 @@
     <string name="tweak_parallel_launch_title">並列・逆再生アニメーション</string>
     <string name="tweak_parallel_launch_summary">起動アニメーションの復活が有効なとき、アプリが開く途中で上にスワイプするとホームに戻れます。</string>
 
+    <string name="category_wallpaper">壁紙</string>
+    <string name="tweak_mpw_resize_fix_title">MultiplePictureWallpaper 回転・黒画面対策</string>
+    <string name="tweak_mpw_resize_fix_summary">画面回転時に直前の壁紙を使い、黒画面や画像の引き伸ばしを抑えます。利用する場合は MultiplePictureWallpaper をスコープに追加してください。</string>
+
     <string name="badge_live_apply">即時反映</string>
     <string name="badge_requires_restart">FjHome 再起動が必要</string>
 

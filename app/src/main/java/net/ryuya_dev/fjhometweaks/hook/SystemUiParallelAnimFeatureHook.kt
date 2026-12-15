@@ -1,13 +1,13 @@
 package net.ryuya_dev.fjhometweaks.hook
 
 import android.app.ActivityManager
-import android.content.Intent
 import android.os.IBinder
 import android.util.ArrayMap
 import android.view.SurfaceControl
 import android.window.RemoteTransition
 import android.window.TransitionInfo
 import java.lang.reflect.Modifier
+import net.ryuya_dev.fjhometweaks.anim.isHomeTask
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
@@ -129,17 +129,9 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                     types[0] == boolean && types[1] == boolean && types[3] == String::class.java
             }
         }
-        val topActivityType = runCatching {
-            ActivityManager.RunningTaskInfo::class.java.getField("topActivityType")
-        }.getOrNull()
         val taskState = loader.loadClass("${RECENTS_HANDLER}\$TaskState")
         val rollback = RecentsFinishRollback(controller, taskState) { info ->
-            val task = info as ActivityManager.RunningTaskInfo
-            when (topActivityType?.getInt(task)) {
-                2, 3 -> true // ホームと履歴画面は復帰先として残す。
-                else -> task.baseActivity?.packageName == TweaksConfig.TARGET_PACKAGE ||
-                    task.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
-            }
+            isHomeTask(info as ActivityManager.RunningTaskInfo, includeRecents = true)
         }
         context.xposed.hook(finish).intercept { chain ->
             if (isEnabled()) {

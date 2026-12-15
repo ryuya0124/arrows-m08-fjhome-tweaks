@@ -57,9 +57,6 @@ internal object ParallelLaunchController {
     private var claimedDownTime = -1L
     private var claimedDevice = -1
 
-    private val displayMethod =
-        runCatching { MotionEvent::class.java.getMethod("getDisplayId") }.getOrNull()
-
     fun hasActiveSession() = active != null
 
     fun isSwitchingLaunch() = Looper.myLooper() == main.looper && switchingLaunch
@@ -120,7 +117,6 @@ internal object ParallelLaunchController {
                 active?.let { it.finish(it.animator.target >= 0.5f) }
                 val closing =
                     apps.firstOrNull { it.mode == RemoteAnimationTarget.MODE_CLOSING && isHome(it) }
-                        ?: apps.firstOrNull { it.mode == RemoteAnimationTarget.MODE_CLOSING }
                 runCatching {
                         val session = Session(this, view, completion, opening, closing, surfaces)
                         active = session
@@ -173,7 +169,6 @@ internal object ParallelLaunchController {
         }
     }
 
-    private const val EXIT_DURATION_MS = 280L
     private const val SWITCH_TIMEOUT_MS = 900L
 
     private data class PendingSwitch(
@@ -183,13 +178,18 @@ internal object ParallelLaunchController {
         val dispatched: Boolean,
     )
 
-    private data class ExitingTask(
+    private class ExitingTask(
         val target: RemoteAnimationTarget,
         val fromRect: RectF,
         val toIcon: Rect,
-        val startTimeMs: Long,
+        val fromProgress: Float,
+        val fromAlpha: Float,
         val fromCorner: Float,
-    )
+        initialHomeProgress: Float,
+        lastFrameTimeNanos: Long,
+    ) {
+        val motion = ExitMotion(fromProgress, initialHomeProgress, lastFrameTimeNanos)
+    }
 
     private class Session(
         val runner: Runner,
@@ -214,6 +214,12 @@ internal object ParallelLaunchController {
             private set
 
         private var currentIcon = Rect(runner.icon)
+        private var overlay: FloatingIconOverlay? = null
+        private var needsIcon = true
+        private var iconChanged = false
+        private var lastOpeningAlpha = 0f
+        private val maxShadow = 14f * view.resources.displayMetrics.density
+        private val scaledIcon = RectF()
         private val frame = LaunchFrame()
         val lastAppScreenRect
             get() = frame.screenRect
@@ -221,11 +227,13 @@ internal object ParallelLaunchController {
         private val exitFrame = LaunchFrame()
         private val exitingTasks = mutableListOf<ExitingTask>()
         private val choreographer = Choreographer.getInstance()
+        private var frameTimeNanos = 0L
         private var exitTickPending = false
         private val exitTick =
             Choreographer.FrameCallback {
                 exitTickPending = false
                 if (active === this && (animator.scrubbing || animator.atRest)) {
+                    frameTimeNanos = it
                     renderSafely(animator.progress, animator.offsetX, animator.offsetY)
                 }
             }
@@ -235,6 +243,7 @@ internal object ParallelLaunchController {
             cancelPendingSwitch()
         }
         private var homeScale = 1f
+        private var homeProgress = 0f
         private val watchdog = Runnable { finish(animator.target >= 0.5f) }
         val animator: SpringProgressAnimator = SpringProgressAnimator(::renderSafely, ::settled)
         val gesture = Gesture(this)
@@ -301,9 +310,11 @@ internal object ParallelLaunchController {
             // 逆再生の序盤はクロスフェードで起動元自身だけが透明になる。
             return if (
                 animator.target < 0.5f &&
-                    currentView.alpha == 0f &&
-                    currentView.isShown &&
-                    RectF(currentIcon).contains(rawX, rawY)
+                    currentView.isAttachedToWindow &&
+                    rawX >= currentIcon.left &&
+                    rawX < currentIcon.right &&
+                    rawY >= currentIcon.top &&
+                    rawY < currentIcon.bottom
             )
                 currentView to currentIcon
             else null
@@ -328,10 +339,7 @@ internal object ParallelLaunchController {
         fun appeared(targets: Array<out RemoteAnimationTarget>) {
             log("PARALLEL_LAUNCH_APPEARED tasks=${targets.joinToString { it.taskId.toString() }}")
             val nextHome =
-                targets.firstOrNull {
-                    it.mode == RemoteAnimationTarget.MODE_OPENING &&
-                        (it.taskId == home?.taskId || isHome(it))
-                }
+                targets.firstOrNull { it.mode == RemoteAnimationTarget.MODE_OPENING && isHome(it) }
             if (nextHome != null) {
                 main.removeCallbacks(expireSwitch)
                 pendingSwitch = null
@@ -352,22 +360,28 @@ internal object ParallelLaunchController {
             exitingTasks.removeAll { exit ->
                 if (exit.target.taskId != next.taskId) false
                 else {
-                    if (exit.target.leash.isValid)
-                        transaction.setVisibility(exit.target.leash, false)
+                    transaction.hideTask(exit.target.leash)
                     true
                 }
             }
             if (opening.leash.isValid) {
-                exitingTasks +=
+                val progress = animator.progress.coerceIn(0f, 1f)
+                exitingTasks.add(
+                    0,
                     ExitingTask(
                         opening,
                         RectF(lastAppScreenRect),
                         Rect(currentIcon),
-                        now,
-                        iconCorner(animator.progress),
-                    )
+                        progress,
+                        lastOpeningAlpha,
+                        iconCorner(progress),
+                        homeProgress,
+                        frameTimeNanos,
+                    ),
+                )
             }
-            currentView.alpha = 1f
+            restoreIcon()
+            needsIcon = true
             pendingSwitch
                 ?.takeIf { now - it.requestedAt <= SWITCH_TIMEOUT_MS }
                 ?.let {
@@ -390,70 +404,124 @@ internal object ParallelLaunchController {
                 }
         }
 
-        private fun render(p: Float, offsetX: Float, offsetY: Float) {
+        private fun render(progress: Float, offsetX: Float, offsetY: Float) {
             check(opening.leash.isValid)
+            // 物理状態は切り詰めず、描画関数の定義域だけを制限する。
+            val p = progress.coerceIn(0f, 1f)
+            frameTimeNanos = max(frameTimeNanos, animator.lastFrameTimeNanos)
+            val homeTarget = home?.takeIf { it.leash.isValid }
+            val anchor = homeTarget?.screenSpaceBounds ?: opening.screenSpaceBounds
+            homeProgress = p
+            for (index in exitingTasks.indices) {
+                homeProgress = max(homeProgress, exitingTasks[index].motion.advance(frameTimeNanos))
+            }
+            homeScale = if (homeTarget == null) 1f else homeScaleFor(homeProgress)
+            scaleRectAboutCenter(currentIcon, anchor, homeScale, scaledIcon)
             frame.open(
-                currentIcon,
+                scaledIcon,
                 opening.screenSpaceBounds,
                 p,
                 offsetX,
                 offsetY,
                 animator.scrubbing,
             )
-            renderExits()
-            transaction.drawTask(opening, frame, iconCorner(p), smoothstep(0.01f, 0.14f, p), 100)
-            homeScale = 1f
-            home
-                ?.takeIf { it.leash.isValid }
-                ?.let {
-                    homeScale = lerp(1f, 0.94f, p)
-                    transaction.setLaunchScale(it.leash, homeScale)
-                    transaction
-                        .setPosition(
-                            it.leash,
-                            it.screenSpaceBounds.width() * (1f - homeScale) / 2f,
-                            it.screenSpaceBounds.height() * (1f - homeScale) / 2f,
-                        )
-                        .setVisibility(it.leash, true)
-                        .setLayer(it.leash, 98)
-                        .setAlpha(it.leash, 1f)
-                }
-            transaction.apply()
-            currentView.alpha = 1f - smoothstep(0f, 0.14f, p)
+            renderExits(anchor)
+            val corner = iconCorner(p)
+            // アイコンの生成や描画に失敗した場合は、このフレームから代替の透明度を使う。
+            ensureOverlay()
+            val changed = drawIcon(p, corner, anchor)
+            val alpha = openingAlpha(p, overlay != null)
+            transaction.drawTask(
+                opening,
+                frame,
+                corner,
+                alpha,
+                100,
+                shadowRadius(maxShadow, p),
+            )
+            if (homeTarget != null)
+                transaction.drawHome(homeTarget, homeScale, 98 - exitingTasks.size)
+            LaunchMethods.commit(
+                transaction,
+                choreographer,
+                if (changed || iconChanged) currentView else null,
+            )
+            lastOpeningAlpha = alpha
+            iconChanged = false
             refreshExitTick()
+        }
+
+        private fun ensureOverlay() {
+            if (!needsIcon) return
+            needsIcon = false
+            overlay = FloatingIconOverlay.create(currentView)
+        }
+
+        private fun drawIcon(p: Float, corner: Float, anchor: Rect): Boolean {
+            overlay?.let {
+                try {
+                    return it.draw(p, overlayAlpha(p), frame.screenRect, corner, anchor, homeScale)
+                } catch (error: Throwable) {
+                    Log.w(TweaksConfig.LOG_TAG, "純正アイコンを透明度制御に切り替えます", error)
+                    restoreIcon()
+                }
+            }
+            val alpha = 1f - smoothstep(0.02f, 0.16f, p)
+            if (currentView.alpha == alpha) return false
+            currentView.alpha = alpha
+            return true
+        }
+
+        private fun restoreIcon() {
+            iconChanged = overlay != null || currentView.alpha != 1f
+            overlay?.close()
+            overlay = null
+            if (currentView.alpha != 1f) currentView.alpha = 1f
         }
 
         private fun iconCorner(p: Float) =
             lerp(
-                minOf(currentIcon.width(), currentIcon.height()).coerceAtLeast(1) * 0.5f,
+                minOf(currentIcon.width(), currentIcon.height()).coerceAtLeast(1) *
+                    homeScale *
+                    0.5f,
                 radius,
                 p,
             )
 
-        private fun renderExits() {
-            if (exitingTasks.isEmpty()) return
-            val now = SystemClock.uptimeMillis()
-            val iterator = exitingTasks.iterator()
-            while (iterator.hasNext()) {
-                val exit = iterator.next()
-                val leash = exit.target.leash
-                val t = ((now - exit.startTimeMs).toFloat() / EXIT_DURATION_MS).coerceIn(0f, 1f)
-                if (!leash.isValid || t >= 1f) {
-                    if (leash.isValid) transaction.setAlpha(leash, 0f).setVisibility(leash, false)
-                    iterator.remove()
+        private fun renderExits(anchor: Rect) {
+            var index = 0
+            while (index < exitingTasks.size) {
+                val exit = exitingTasks[index]
+                val t = exit.motion.fraction
+                if (!exit.target.leash.isValid || t >= 1f) {
+                    transaction.hideTask(exit.target.leash)
+                    exitingTasks.removeAt(index)
                     continue
                 }
-                val eased = 1f - (1f - t) * (1f - t)
+                val eased = 1f - exit.motion.remaining
                 val from = exit.fromRect
-                val to = exit.toIcon
+                scaleRectAboutCenter(exit.toIcon, anchor, homeScale, scaledIcon)
                 exitFrame.screenRect.set(
-                    lerp(from.left, to.left.toFloat(), eased),
-                    lerp(from.top, to.top.toFloat(), eased),
-                    lerp(from.right, to.right.toFloat(), eased),
-                    lerp(from.bottom, to.bottom.toFloat(), eased),
+                    lerp(from.left, scaledIcon.left, eased),
+                    lerp(from.top, scaledIcon.top, eased),
+                    lerp(from.right, scaledIcon.right, eased),
+                    lerp(from.bottom, scaledIcon.bottom, eased),
                 )
-                val corner = lerp(exit.fromCorner, minOf(to.width(), to.height()) * 0.5f, eased)
-                transaction.drawTask(exit.target, exitFrame, corner, 1f - eased, 99)
+                val corner =
+                    lerp(
+                        exit.fromCorner,
+                        minOf(scaledIcon.width(), scaledIcon.height()) * 0.5f,
+                        eased,
+                    )
+                transaction.drawTask(
+                    exit.target,
+                    exitFrame,
+                    corner,
+                    exitAlpha(exit.fromAlpha, t),
+                    99 - index,
+                    shadowRadius(maxShadow, exit.fromProgress * exit.motion.remaining),
+                )
+                index++
             }
         }
 
@@ -464,27 +532,18 @@ internal object ParallelLaunchController {
                 return
             }
             try {
-                for (exit in exitingTasks) {
-                    val leash = exit.target.leash
-                    if (leash.isValid) transaction.setAlpha(leash, 0f).setVisibility(leash, false)
-                }
+                for (exit in exitingTasks) transaction.hideTask(exit.target.leash)
                 exitingTasks.clear()
-                if (commit) render(1f, 0f, 0f)
-                else {
-                    if (opening.leash.isValid)
-                        transaction.setAlpha(opening.leash, 0f).setVisibility(opening.leash, false)
-                    home
-                        ?.leash
-                        ?.takeIf { it.isValid }
-                        ?.let {
-                            transaction.setLaunchScale(it, 1f)
-                            transaction
-                                .setPosition(it, 0f, 0f)
-                                .setVisibility(it, true)
-                                .setAlpha(it, 1f)
-                        }
-                    transaction.apply()
+                if (commit && opening.leash.isValid) {
+                    frame.screenRect.set(opening.screenSpaceBounds)
+                    transaction.drawTask(opening, frame, radius, 1f, 100, 0f)
+                } else {
+                    transaction.hideTask(opening.leash)
                 }
+                home
+                    ?.takeIf { it.leash.isValid }
+                    ?.let { transaction.drawHome(it, if (commit) homeScaleFor(1f) else 1f, 98) }
+                LaunchMethods.commit(transaction, choreographer, null)
             } catch (error: Exception) {
                 Log.w(TweaksConfig.LOG_TAG, "最終フレームを適用できませんでした", error)
             } finally {
@@ -506,7 +565,7 @@ internal object ParallelLaunchController {
             choreographer.removeFrameCallback(exitTick)
             pendingSwitch = null
             exitingTasks.clear()
-            currentView.alpha = 1f
+            restoreIcon()
             transaction.close()
             surfaces.forEach { it.release() }
             surfaces.clear()
@@ -519,11 +578,9 @@ internal object ParallelLaunchController {
         val session = active
         val claimed = event.downTime == claimedDownTime && event.deviceId == claimedDevice
         if (!hasActiveSession() && !claimed) return false
-        val displayId =
-            runCatching { displayMethod?.invoke(event) as? Int }.getOrNull() ?: session?.displayId
         val handled =
             session != null &&
-                displayId == session.displayId &&
+                LaunchMethods.displayId(event, session.displayId) == session.displayId &&
                 session.gesture.handle(event, pilfer)
         if (handled) {
             claimedDownTime = event.downTime

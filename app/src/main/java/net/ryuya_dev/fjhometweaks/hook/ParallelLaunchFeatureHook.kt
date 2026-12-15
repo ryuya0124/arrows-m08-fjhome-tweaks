@@ -397,7 +397,11 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                     field("mInputConsumerProxy"),
                     field("mContainer"),
                     isHome = { (endTarget.invoke(gesture.get(it)) as? Enum<*>)?.name == "HOME" },
-                    isClosing = { controller.get(it) != null && running.get(it) != null },
+                    isClosing = {
+                        // 閉じるバネの終了後も、ホームへの完了を保留している間は押下を保護する。
+                        controller.get(it) != null &&
+                            (running.get(it) != null || ConcurrentCloseOpenController.isTracking(it))
+                    },
                     findIconAt = findIconAt,
                 )
             }
@@ -512,9 +516,9 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             PointF::class.java,
         )
         val springs = arrayOf(
-            rectAnim.getDeclaredField("mRectScaleAnim") to 240f,
-            rectAnim.getDeclaredField("mRectXSpring") to 240f,
-            rectAnim.getDeclaredField("mRectYSpring") to 220f,
+            Triple(rectAnim.getDeclaredField("mRectScaleAnim"), 240f, 0.96f),
+            Triple(rectAnim.getDeclaredField("mRectXSpring"), 380f, 0.96f),
+            Triple(rectAnim.getDeclaredField("mRectYSpring"), 350f, 0.96f),
         )
         for ((field, _) in springs) field.isAccessible = true
         val getter = springs.first().first.type.getMethod("getSpring")
@@ -528,11 +532,11 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             if (parallelAnimationEnabled(context)) {
                 runCatching {
                     var applied = false
-                    for ((field, stiffness) in springs) {
+                    for ((field, stiffness, damping) in springs) {
                         val animation = field.get(chain.thisObject) ?: continue
                         val force = getter.invoke(animation) ?: continue
                         setStiffness.invoke(force, stiffness)
-                        setDamping.invoke(force, 0.90f)
+                        setDamping.invoke(force, damping)
                         applied = true
                     }
                     if (applied) context.logInfo("PARALLEL_CLOSE_SPRING_TUNED")

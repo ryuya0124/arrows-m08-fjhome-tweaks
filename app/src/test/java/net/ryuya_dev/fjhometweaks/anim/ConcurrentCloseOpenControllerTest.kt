@@ -202,6 +202,36 @@ class ConcurrentCloseOpenControllerTest {
     }
 
     @Test
+    fun trackingSurvivesRepeatedSwitchesUntilOwnerAbortsLatestTaskOnce() {
+        state.record(0) { "B" }
+        val first = FakeAnimation()
+        val session = appear(8, animation = first)!!
+        val second = FakeAnimation()
+        val latest = FakeAnimation()
+        state.record(100) { "C" }
+        assertSame(session, appear(9, 100, animation = second))
+        first.complete()
+        assertTrue(state.isTracking(handler))
+        state.onHandlerEnded(other) { error("別のハンドラーが起動を中断しました") }
+        state.record(200) { "D" }
+        assertSame(session, appear(10, 200, animation = latest))
+        assertTrue(state.isTracking(handler))
+        val aborted = mutableListOf<Int>()
+        repeat(2) {
+            state.onHandlerEnded(handler) {
+                aborted += it.opening.id
+                it.playback.stop(finishOpening = false)
+            }
+        }
+        assertEquals(listOf(10), aborted)
+        assertFalse(state.isTracking(handler))
+        assertEquals(listOf("start 1001", "reverse", "hide", "cancel"), second.events)
+        assertEquals(listOf("start 1002", "cancel"), latest.events)
+        latest.complete()
+        assertEquals(0, finishes)
+    }
+
+    @Test
     fun handlerEndCleansOnceAndReleasesHomeFinish() {
         state.record(0) { "B" }
         val first = appear(8)!!

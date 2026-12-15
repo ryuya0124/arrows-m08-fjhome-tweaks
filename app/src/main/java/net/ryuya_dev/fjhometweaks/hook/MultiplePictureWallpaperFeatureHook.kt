@@ -1,0 +1,556 @@
+package net.ryuya_dev.fjhometweaks.hook
+
+import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.SystemClock
+import android.service.wallpaper.WallpaperService
+import android.view.SurfaceHolder
+import io.github.libxposed.api.XposedInterface.Chain
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+import net.ryuya_dev.fjhometweaks.config.TweaksConfig
+import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperBitmapKey
+import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperResizeCachePolicy
+import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperSurfaceOrientation
+import org.luckypray.dexkit.DexKitBridge
+
+/** 壁紙エンジンがロック中のキャンバスだけを観測し、回転直後の黒画面と引き伸ばしを補正する。 */
+internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
+    override val featureId = TweaksConfig.KEY_MPW_RESIZE_FIX
+
+    override fun scanDexBindings(bridge: DexKitBridge): Map<String, String>? = null
+
+    private lateinit var context: HookContext
+    private val holders = WeakHashMap<SurfaceHolder, HolderState>()
+    private val frames = ConcurrentHashMap<Canvas, ActiveFrame>()
+    private val fallbackPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    @Volatile private var retired = false
+    @Volatile private var observing = false
+    @Volatile private var lastFallbackLogMs = 0L
+    @Volatile private var lastStretchFixLogMs = 0L
+
+    private companion object {
+        const val FALLBACK_LOG_INTERVAL_MS = 1_000L
+    }
+
+    private data class CachedWallpaper(val bitmap: Bitmap, val key: WallpaperBitmapKey)
+
+    private inner class HolderState {
+        val policy = WallpaperResizeCachePolicy()
+        var portrait: CachedWallpaper? = null
+        var landscape: CachedWallpaper? = null
+        var square: CachedWallpaper? = null
+        var latestOrientation: WallpaperSurfaceOrientation? = null
+
+        fun updateCacheIfChanged(canvasWidth: Int, canvasHeight: Int, source: Bitmap) {
+            if (source.isRecycled || source.width <= 1 || source.height <= 1) return
+            // キャンバスとアスペクト比が大きく乖離した古い向きのビットマップでキャッシュを汚染しない。
+            if (
+                WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                    srcWidth = source.width.toDouble(),
+                    srcHeight = source.height.toDouble(),
+                    dstWidth = canvasWidth.toDouble(),
+                    dstHeight = canvasHeight.toDouble(),
+                )
+            ) {
+                return
+            }
+            val orientation =
+                WallpaperResizeCachePolicy.classifyOrientation(canvasWidth, canvasHeight)
+            val newKey =
+                WallpaperBitmapKey(
+                    identityHash = System.identityHashCode(source),
+                    generationId = source.generationId,
+                    width = source.width,
+                    height = source.height,
+                )
+            val existing =
+                when (orientation) {
+                    WallpaperSurfaceOrientation.PORTRAIT -> portrait
+                    WallpaperSurfaceOrientation.LANDSCAPE -> landscape
+                    WallpaperSurfaceOrientation.SQUARE -> square
+                }
+            if (existing != null && existing.key == newKey && !existing.bitmap.isRecycled) {
+                latestOrientation = orientation
+                return
+            }
+            val copied = copyToReusableSoftwareBitmap(source) ?: return
+            val entry = CachedWallpaper(copied, newKey)
+            when (orientation) {
+                WallpaperSurfaceOrientation.PORTRAIT -> portrait = entry
+                WallpaperSurfaceOrientation.LANDSCAPE -> landscape = entry
+                WallpaperSurfaceOrientation.SQUARE -> square = entry
+            }
+            latestOrientation = orientation
+        }
+
+        private fun validPair(entry: CachedWallpaper?): Pair<Bitmap, Pair<Int, Int>>? {
+            val bmp = entry?.bitmap ?: return null
+            if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return null
+            return bmp to (bmp.width to bmp.height)
+        }
+
+        fun selectAspectMatchingBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+            return WallpaperResizeCachePolicy.selectAspectMatchingCandidate(
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                portrait = validPair(portrait),
+                landscape = validPair(landscape),
+                square = validPair(square),
+            )
+        }
+
+        fun selectFallbackBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+            return WallpaperResizeCachePolicy.selectFallbackCandidate(
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                portrait = validPair(portrait),
+                landscape = validPair(landscape),
+                square = validPair(square),
+                latestOrientation = latestOrientation,
+            )
+        }
+    }
+
+    private class ActiveFrame(
+        val holder: SurfaceHolder,
+        val state: HolderState,
+        val canvas: Canvas,
+        val width: Int,
+        val height: Int,
+        val nowMs: Long,
+    ) {
+        var drewBitmap: Boolean = false
+        var drewColor: Boolean = false
+        var drewOpaqueBlack: Boolean = false
+        var correctedDistortion: Boolean = false
+        var capturedSource: Bitmap? = null
+    }
+
+    fun clearAllState() {
+        retired = true
+        clearCaches()
+    }
+
+    private fun clearCaches() =
+        synchronized(holders) {
+            observing = false
+            frames.clear()
+            // 旧世代の描画が完了するまではビットマップを直接解放しない。
+            holders.clear()
+        }
+
+    private fun enabled(): Boolean {
+        if (retired) return false
+        if (
+            context.isEnabled(TweaksConfig.KEY_MPW_RESIZE_FIX, TweaksConfig.DEFAULT_MPW_RESIZE_FIX)
+        ) {
+            return true
+        }
+        if (observing) clearCaches()
+        return false
+    }
+
+    private fun stateFor(holder: SurfaceHolder): HolderState? =
+        synchronized(holders) {
+            if (!enabled()) return null
+            observing = true
+            holders.getOrPut(holder) { HolderState() }
+        }
+
+    override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
+        this.context = context
+        val engine = WallpaperService.Engine::class.java
+        val holder =
+            Class.forName("com.android.internal.view.BaseSurfaceHolder", false, engine.classLoader)
+        val surface = SurfaceHolder::class.java
+        val integer = Int::class.javaPrimitiveType!!
+        fun lifecycle(
+            name: String,
+            vararg types: Class<*>,
+            action: (SurfaceHolder, Chain) -> Unit,
+        ) {
+            context.xposed.hook(engine.getDeclaredMethod(name, surface, *types)).intercept { chain
+                ->
+                if (enabled()) observe { action(chain.args[0] as SurfaceHolder, chain) }
+                chain.proceed()
+            }
+        }
+        lifecycle("onSurfaceCreated") { target, _ -> stateFor(target) }
+        lifecycle("onSurfaceChanged", integer, integer, integer) { target, chain ->
+            val state = stateFor(target) ?: return@lifecycle
+            synchronized(state) {
+                state.policy.onSurfaceChanged(
+                    chain.args[2] as Int,
+                    chain.args[3] as Int,
+                    SystemClock.uptimeMillis(),
+                )
+            }
+        }
+        lifecycle("onSurfaceDestroyed") { target, _ ->
+            synchronized(holders) {
+                holders.remove(target)
+                frames.entries.removeIf { it.value.holder === target }
+            }
+        }
+
+        context.xposed
+            .hook(holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java))
+            .intercept { chain ->
+                val canvas = chain.args[0] as? Canvas
+                if (canvas != null && enabled()) {
+                    // 補完描画そのものを再び観測しないよう、先に登録を外す。
+                    val frame = frames.remove(canvas)
+                    if (frame != null && frame.holder === chain.thisObject)
+                        observe { finishObservedFrame(frame) }
+                }
+                chain.proceed()
+            }
+        fun lock(name: String, vararg types: Class<*>) {
+            context.xposed.hook(holder.getDeclaredMethod(name, *types)).intercept { chain ->
+                val canvas = chain.proceed()
+                if (canvas is Canvas && enabled())
+                    observe { beginFrame(chain.thisObject as SurfaceHolder, canvas) }
+                canvas
+            }
+        }
+        lock("lockCanvas")
+        lock("lockCanvas", Rect::class.java)
+        lock("lockHardwareCanvas")
+        hookCanvas(Canvas::class.java)
+        runCatching {
+                hookCanvas(
+                    Class.forName(
+                        "android.graphics.BaseRecordingCanvas",
+                        false,
+                        Canvas::class.java.classLoader,
+                    )
+                )
+            }
+            .onFailure { context.logWarn("ハードウェア描画の壁紙補正を登録できませんでした", it) }
+        context.logInfo("MPW_RESIZE_FIX_READY")
+        return true
+    }
+
+    private inline fun observe(action: () -> Unit) {
+        runCatching(action).onFailure { context.logWarn("壁紙フレームの観測に失敗しました", it) }
+    }
+
+    private fun beginFrame(holder: SurfaceHolder, canvas: Canvas) {
+        // 再ロードや設定変更の直後は、すでに作成済みのエンジンも拾う。
+        val state =
+            synchronized(holders) { holders[holder] }
+                ?: run {
+                    if (
+                        !holder.javaClass.name.startsWith(
+                            "android.service.wallpaper.WallpaperService\$Engine"
+                        )
+                    )
+                        return
+                    stateFor(holder) ?: return
+                }
+        val frame =
+            ActiveFrame(
+                holder,
+                state,
+                canvas,
+                canvas.width,
+                canvas.height,
+                SystemClock.uptimeMillis(),
+            )
+        synchronized(state) { state.policy.onFrameStarted(frame.width, frame.height, frame.nowMs) }
+        synchronized(holders) { if (!retired && holders[holder] === state) frames[canvas] = frame }
+    }
+
+    private fun hookCanvas(owner: Class<*>) {
+        val integer = Int::class.javaPrimitiveType!!
+        val scalar = Float::class.javaPrimitiveType!!
+        val bitmap = Bitmap::class.java
+        val paint = Paint::class.java
+        val rect = Rect::class.java
+        fun hook(name: String, vararg types: Class<*>) {
+            // 継承したメソッドへの二重登録を避ける。
+            val method = runCatching { owner.getDeclaredMethod(name, *types) }.getOrNull() ?: return
+            context.xposed.hook(method).intercept { chain ->
+                if (!observing) return@intercept chain.proceed()
+                val canvas = chain.thisObject as? Canvas ?: return@intercept chain.proceed()
+                val frame = frames[canvas] ?: return@intercept chain.proceed()
+                if (!enabled()) return@intercept chain.proceed()
+                var replacement: Array<Any?>? = null
+                observe {
+                    val args = chain.args
+                    if (name == "drawBitmap") {
+                        replacement = observeBitmap(frame, args)
+                    } else {
+                        val color =
+                            when (name) {
+                                "drawARGB" ->
+                                    Color.argb(
+                                        args[0] as Int,
+                                        args[1] as Int,
+                                        args[2] as Int,
+                                        args[3] as Int,
+                                    )
+                                "drawRGB" ->
+                                    Color.rgb(args[0] as Int, args[1] as Int, args[2] as Int)
+                                else -> args[0] as Int
+                            }
+                        val mode = args.getOrNull(1)
+                        frame.drewColor = true
+                        frame.drewOpaqueBlack =
+                            mode == PorterDuff.Mode.CLEAR ||
+                                mode == BlendMode.CLEAR ||
+                                WallpaperResizeCachePolicy.isOpaqueBlackColor(color)
+                    }
+                }
+                val changed = replacement
+                if (changed == null) chain.proceed() else chain.proceed(changed)
+            }
+        }
+        hook("drawBitmap", bitmap, scalar, scalar, paint)
+        hook("drawBitmap", bitmap, rect, rect, paint)
+        hook("drawBitmap", bitmap, rect, RectF::class.java, paint)
+        hook("drawBitmap", bitmap, Matrix::class.java, paint)
+        hook("drawColor", integer)
+        hook("drawColor", integer, PorterDuff.Mode::class.java)
+        hook("drawColor", integer, BlendMode::class.java)
+        hook("drawARGB", integer, integer, integer, integer)
+        hook("drawRGB", integer, integer, integer)
+    }
+
+    private fun observeBitmap(frame: ActiveFrame, args: List<Any?>): Array<Any?>? {
+        val bitmap = args[0] as? Bitmap ?: return null
+        if (bitmap.isRecycled || bitmap.width <= 1 || bitmap.height <= 1) return null
+        val alpha = (args.last() as? Paint)?.alpha ?: 255
+        val destination =
+            when (val target = args[2]) {
+                is Rect -> RectF(target)
+                is RectF -> target
+                else -> {
+                    val bounds = RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
+                    val transform = args[1]
+                    if (transform is Matrix) transform.mapRect(bounds)
+                    else bounds.offset(transform as Float, target as Float)
+                    bounds
+                }
+            }
+        if (args[2] is Rect || args[2] is RectF) {
+            interceptStretchedDraw(
+                    frame,
+                    args,
+                    bitmap,
+                    destination.left,
+                    destination.top,
+                    destination.right,
+                    destination.bottom,
+                )
+                ?.let {
+                    return it
+                }
+        }
+        recordBitmapDraw(
+            frame,
+            bitmap,
+            destination.left,
+            destination.top,
+            destination.right,
+            destination.bottom,
+            alpha,
+        )
+        return null
+    }
+
+    /**
+     * 回転直後にアプリ本体が古い向きのビットマップを新向きのキャンバス全面へアスペクト比無視で 引き伸ばし描画しようとした場合、正常向きのキャッシュ壁紙または CenterCrop
+     * 元矩形へ差し替える。
+     *
+     * アプリ側が再利用している `src` の `Rect` インスタンス自体は絶対に破壊せず、常に新しい `Rect` を渡す。
+     */
+    private fun interceptStretchedDraw(
+        frame: ActiveFrame,
+        args: List<Any?>,
+        bitmap: Bitmap,
+        dstLeft: Float,
+        dstTop: Float,
+        dstRight: Float,
+        dstBottom: Float,
+    ): Array<Any?>? {
+        if (
+            !WallpaperResizeCachePolicy.isFullScreenDestination(
+                canvasWidth = frame.width,
+                canvasHeight = frame.height,
+                dstLeft = dstLeft,
+                dstTop = dstTop,
+                dstRight = dstRight,
+                dstBottom = dstBottom,
+            )
+        ) {
+            return null
+        }
+        val dstWidth = (dstRight - dstLeft).toDouble()
+        val dstHeight = (dstBottom - dstTop).toDouble()
+        val rawSrc = args[1] as? Rect
+        val srcLeft = rawSrc?.left?.coerceIn(0, bitmap.width) ?: 0
+        val srcTop = rawSrc?.top?.coerceIn(0, bitmap.height) ?: 0
+        val srcRight = rawSrc?.right?.coerceIn(srcLeft, bitmap.width) ?: bitmap.width
+        val srcBottom = rawSrc?.bottom?.coerceIn(srcTop, bitmap.height) ?: bitmap.height
+        val srcWidth = srcRight - srcLeft
+        val srcHeight = srcBottom - srcTop
+        if (
+            !WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = srcWidth.toDouble(),
+                srcHeight = srcHeight.toDouble(),
+                dstWidth = dstWidth,
+                dstHeight = dstHeight,
+            )
+        ) {
+            return null
+        }
+
+        val dstWidthInt = dstWidth.roundToInt().coerceAtLeast(1)
+        val dstHeightInt = dstHeight.roundToInt().coerceAtLeast(1)
+        val cleanCached =
+            synchronized(frame.state) {
+                frame.state.selectAspectMatchingBitmap(dstWidthInt, dstHeightInt)
+            }
+        val replacement = args.toTypedArray()
+        val mode: String
+        if (
+            cleanCached != null &&
+                !cleanCached.isRecycled &&
+                cleanCached.width > 1 &&
+                cleanCached.height > 1
+        ) {
+            val crop =
+                WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                    srcWidth = cleanCached.width,
+                    srcHeight = cleanCached.height,
+                    dstWidth = dstWidthInt,
+                    dstHeight = dstHeightInt,
+                )
+            replacement[0] = cleanCached
+            replacement[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            mode = "cache"
+        } else {
+            val crop =
+                WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                    srcLeft = srcLeft,
+                    srcTop = srcTop,
+                    srcRight = srcRight,
+                    srcBottom = srcBottom,
+                    dstWidth = dstWidthInt,
+                    dstHeight = dstHeightInt,
+                )
+            replacement[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            mode = "crop"
+        }
+
+        frame.drewBitmap = true
+        frame.correctedDistortion = true
+        if (frame.nowMs - lastStretchFixLogMs >= FALLBACK_LOG_INTERVAL_MS) {
+            lastStretchFixLogMs = frame.nowMs
+            context.logInfo(
+                "MPW_STRETCH_FIX src=${srcWidth}x${srcHeight} dst=${dstWidthInt}x${dstHeightInt} mode=$mode"
+            )
+        }
+        return replacement
+    }
+
+    private fun recordBitmapDraw(
+        frame: ActiveFrame,
+        bitmap: Bitmap,
+        dstLeft: Float,
+        dstTop: Float,
+        dstRight: Float,
+        dstBottom: Float,
+        paintAlpha: Int,
+    ) {
+        frame.drewBitmap = true
+        if (
+            WallpaperResizeCachePolicy.isFullScreenWallpaperCandidate(
+                canvasWidth = frame.width,
+                canvasHeight = frame.height,
+                dstLeft = dstLeft,
+                dstTop = dstTop,
+                dstRight = dstRight,
+                dstBottom = dstBottom,
+                paintAlpha = paintAlpha,
+            )
+        ) {
+            frame.capturedSource = bitmap
+        }
+    }
+
+    private fun finishObservedFrame(frame: ActiveFrame) {
+        val state = frame.state
+        if (frame.drewBitmap) {
+            // 歪みを応急補正したフレームでは再デコード完了扱いにせず、キャッシュも更新しない。
+            if (frame.correctedDistortion) return
+            val captured = frame.capturedSource
+            synchronized(state) {
+                state.policy.onRealBitmapDrawn(frame.width, frame.height)
+                if (captured != null) {
+                    state.updateCacheIfChanged(frame.width, frame.height, captured)
+                }
+            }
+            return
+        }
+        if (!frame.drewColor) return
+
+        val fallbackBitmap =
+            synchronized(state) {
+                if (
+                    !state.policy.shouldUseFallback(
+                        canvasWidth = frame.width,
+                        canvasHeight = frame.height,
+                        nowMs = frame.nowMs,
+                        isOpaqueBlackColor = frame.drewOpaqueBlack,
+                    )
+                ) {
+                    return@synchronized null
+                }
+                state.selectFallbackBitmap(frame.width, frame.height)
+            } ?: return
+
+        if (fallbackBitmap.isRecycled || fallbackBitmap.width <= 1 || fallbackBitmap.height <= 1)
+            return
+
+        val crop =
+            WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                srcWidth = fallbackBitmap.width,
+                srcHeight = fallbackBitmap.height,
+                dstWidth = frame.width,
+                dstHeight = frame.height,
+            )
+        val srcRect = Rect(crop.left, crop.top, crop.right, crop.bottom)
+        val dstRect = Rect(0, 0, frame.width, frame.height)
+        frame.canvas.drawBitmap(fallbackBitmap, srcRect, dstRect, fallbackPaint)
+        if (frame.nowMs - lastFallbackLogMs >= FALLBACK_LOG_INTERVAL_MS) {
+            lastFallbackLogMs = frame.nowMs
+            context.logInfo(
+                "MPW_RESIZE_FALLBACK surface=${frame.width}x${frame.height} " +
+                    "cached=${fallbackBitmap.width}x${fallbackBitmap.height} black=${frame.drewOpaqueBlack}"
+            )
+        }
+    }
+
+    private fun copyToReusableSoftwareBitmap(source: Bitmap): Bitmap? =
+        runCatching {
+                if (source.isRecycled) return null
+                val targetConfig =
+                    when (source.config) {
+                        Bitmap.Config.RGB_565 -> Bitmap.Config.RGB_565
+                        else -> Bitmap.Config.ARGB_8888
+                    }
+                source.copy(targetConfig, false)
+            }
+            .getOrNull()
+}
