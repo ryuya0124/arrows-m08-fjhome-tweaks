@@ -21,6 +21,7 @@ class AnimationSettingsActivity : AppCompatActivity() {
     private lateinit var root: View
     private lateinit var status: TextView
     private lateinit var resetButton: MaterialButton
+    private lateinit var arrowsResetButton: MaterialButton
     private lateinit var preview: BezierPreviewView
     private val editor = AnimationEditor()
     private val rows = mutableMapOf<Field, Row>()
@@ -38,7 +39,9 @@ class AnimationSettingsActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         status = findViewById(R.id.animation_status)
         resetButton = findViewById(R.id.reset_animation)
-        resetButton.setOnClickListener { confirmReset() }
+        resetButton.setOnClickListener { confirmReset(ResetProfile.OPTIMIZED) }
+        arrowsResetButton = findViewById(R.id.reset_animation_arrows)
+        arrowsResetButton.setOnClickListener { confirmReset(ResetProfile.ARROWS) }
         val open = card(R.string.animation_open)
         preview = BezierPreviewView(this)
         open.addView(
@@ -67,12 +70,17 @@ class AnimationSettingsActivity : AppCompatActivity() {
         bind()
     }
 
-    private fun confirmReset() {
+    private enum class ResetProfile(val params: AnimationParams, val title: Int, val message: Int) {
+        OPTIMIZED(AnimationParams.DEFAULT, R.string.animation_reset, R.string.animation_reset_done),
+        ARROWS(AnimationParams.ARROWS_DEFAULT, R.string.animation_reset_arrows, R.string.animation_reset_arrows_done),
+    }
+
+    private fun confirmReset(profile: ResetProfile) {
         MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.animation_reset)
+            .setTitle(profile.title)
             .setMessage(R.string.animation_reset_message)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.animation_reset_confirm) { _, _ -> save(reset = true) }
+            .setPositiveButton(R.string.animation_reset_confirm) { _, _ -> save(profile) }
             .show()
     }
 
@@ -166,6 +174,7 @@ class AnimationSettingsActivity : AppCompatActivity() {
         val values = snapshot?.preferences
         editable = result?.state?.allowsOperations == true && values != null
         resetButton.isEnabled = editable
+        arrowsResetButton.isEnabled = editable
         saving = false
         rows.values.forEach { it.slider.isEnabled = editable }
         status.setText(when {
@@ -188,16 +197,19 @@ class AnimationSettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun save(reset: Boolean = false) {
+    private fun save(reset: ResetProfile? = null) {
         val previous = editor.confirmed
-        val next = if (reset) AnimationParams.DEFAULT else editor.preview
+        val next = reset?.params ?: editor.preview
         // 前の書き込みが未完了なら、元の値へ戻す操作も保存する。
-        if (!editable || (!reset && !saving && next == previous)) return
+        if (!editable || (reset == null && !saving && next == previous)) return
         saving = true
         VectorServiceHolder.edit(
             action = { prefs ->
-                val changes = if (reset) AnimationParams.clearFrom(prefs.edit())
-                    else next.writeTo(prefs.edit())
+                val changes = if (reset == ResetProfile.OPTIMIZED) {
+                    AnimationParams.clearFrom(prefs.edit())
+                } else {
+                    next.writeTo(prefs.edit())
+                }
                 check(changes.commit())
             },
             finishAfterDetach = true,
@@ -209,7 +221,7 @@ class AnimationSettingsActivity : AppCompatActivity() {
             }
             val message = when {
                 !success -> R.string.error_save_failed
-                reset -> R.string.animation_reset_done
+                reset != null -> reset.message
                 else -> return@edit
             }
             Snackbar.make(root, message, Snackbar.LENGTH_SHORT).show()

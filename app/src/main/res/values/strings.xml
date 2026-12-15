@@ -65,10 +65,12 @@
     <string name="animation_open">App launch (Open)</string>
     <string name="animation_close">Return to Home (Close springs)</string>
     <string name="animation_live">Release a slider to save. Changes apply to the next parallel launch or return to Home.</string>
-    <string name="animation_reset">Restore defaults</string>
+    <string name="animation_reset">Optimized defaults</string>
+    <string name="animation_reset_arrows">arrows defaults</string>
     <string name="animation_reset_message">Only launch and return animation settings will change. Feature switches will stay as they are.</string>
     <string name="animation_reset_confirm">Reset</string>
-    <string name="animation_reset_done">Animation defaults restored</string>
+    <string name="animation_reset_done">Optimized defaults restored</string>
+    <string name="animation_reset_arrows_done">arrows defaults restored</string>
     <string name="animation_ms">%1$d ms</string>
     <string name="animation_decimal">%1$.2f</string>
     <string name="open_duration">Duration</string>

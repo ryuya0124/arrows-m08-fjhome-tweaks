@@ -25,6 +25,28 @@ class AnimationParamsTest {
         assertEquals(expected, defaults.sanitized())
     }
 
+    @Test fun arrowsDefaultsNeedNoClamping() {
+        val expected = AnimationParams(
+            openDurationMs = 350,
+            openBezierX1 = 0.26f,
+            openBezierY1 = 0.25f,
+            openBezierX2 = 0.19f,
+            openBezierY2 = 1.05f,
+            openAspectCurve = 0.35f,
+            openHorizontalExponent = 1.30f,
+            openIconFadeStart = 0.11f,
+            openIconFadeEnd = 0.13f,
+            openWindowAlphaDurationMs = 40,
+            openHomeScale = 0.95f,
+            closePosStiffness = 360f,
+            closePosDamping = 0.96f,
+            closeScaleStiffness = 240f,
+            closeScaleDamping = 0.96f,
+        )
+        assertEquals(expected, AnimationParams.ARROWS_DEFAULT)
+        assertEquals(expected, AnimationParams.ARROWS_DEFAULT.sanitized())
+    }
+
     @Test fun everyFieldClampsAndRejectsNonFiniteValues() {
         val base = defaults.copy(openIconFadeStart = 0f)
         for (field in Field.entries) {
@@ -67,6 +89,15 @@ class AnimationParamsTest {
     }
 
     @Test fun writeReadAndResetPreserveUnrelatedPreferences() {
+        val params = defaults.copy(openDurationMs = 850, openBezierY1 = 1.3f, closePosDamping = 0.51f)
+        assertPreferenceRoundTrip(params)
+    }
+
+    @Test fun arrowsDefaultsRoundTripAndClearToOptimizedDefaults() {
+        assertPreferenceRoundTrip(AnimationParams.ARROWS_DEFAULT)
+    }
+
+    private fun assertPreferenceRoundTrip(params: AnimationParams) {
         val original = mapOf<String, Any>("unrelated" to true)
         val values = original.toMutableMap()
         val prefs = proxy<SharedPreferences> { _, name, _ ->
@@ -82,7 +113,6 @@ class AnimationParamsTest {
             }
             instance
         }
-        val params = defaults.copy(openDurationMs = 850, openBezierY1 = 1.3f, closePosDamping = 0.51f)
         params.writeTo(editor)
         assertEquals(16, values.size)
         assertTrue(values[Field.DURATION.key] is Int)
