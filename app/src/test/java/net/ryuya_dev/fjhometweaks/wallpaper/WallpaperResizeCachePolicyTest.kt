@@ -12,6 +12,29 @@ import org.junit.Test
  */
 class WallpaperResizeCachePolicyTest {
     @Test
+    fun invalidDestinationEdgesNeverCoverTheScreen() {
+        for (value in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            for (edge in 0..3) {
+                val (left, top, right, bottom) = floatArrayOf(0f, 0f, 100f, 200f).apply { this[edge] = value }
+                assertFalse(WallpaperResizeCachePolicy.isFullScreenDestination(100, 200, left, top, right, bottom))
+            }
+        }
+    }
+
+    @Test
+    fun onlyActualSizeChangeClearsBlackStreak() {
+        val policy = WallpaperResizeCachePolicy(100L)
+        policy.onRealBitmapDrawn(100, 200)
+        assertTrue(policy.shouldUseFallback(100, 200, 10L, true))
+        policy.onSurfaceChanged(100, 200, 30L)
+        assertEquals(10L, policy.blackFallbackStreakStartMs)
+        policy.onSurfaceChanged(200, 100, 50L)
+        assertEquals(0L, policy.blackFallbackStreakStartMs)
+        assertTrue(policy.shouldUseFallback(200, 100, 150L, true))
+        assertFalse(policy.shouldUseFallback(200, 100, 151L, true))
+    }
+
+    @Test
     fun solidColorWallpaperWithoutPriorBitmapNeverTriggersFallback() {
         val policy = WallpaperResizeCachePolicy(fallbackWindowMs = 2_500L)
         policy.onSurfaceChanged(1440, 3120, nowMs = 1_000L)

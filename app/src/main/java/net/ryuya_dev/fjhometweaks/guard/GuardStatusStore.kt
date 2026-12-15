@@ -15,7 +15,7 @@ object GuardStatusStore {
     private const val KEY_STRIKES = "strikes"
     private const val KEY_MODULE_VERSION = "module_version"
     private const val KEY_RESET_EPOCH = "reset_epoch"
-    private const val KEY_UPDATED_AT = "updated_at"
+    internal const val KEY_UPDATED_AT = "updated_at"
     private const val KEY_RESOLVER_SOURCE = "resolver_source"
 
     /** UI 表示用のクラッシュガード状態スナップショット。 */
@@ -36,7 +36,7 @@ object GuardStatusStore {
         }
     }
 
-    private fun preferences(context: Context): SharedPreferences =
+    internal fun preferences(context: Context): SharedPreferences =
         context.createDeviceProtectedStorageContext()
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 

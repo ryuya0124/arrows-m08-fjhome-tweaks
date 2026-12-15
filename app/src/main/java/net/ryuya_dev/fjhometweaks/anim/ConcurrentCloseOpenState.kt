@@ -4,7 +4,8 @@ package net.ryuya_dev.fjhometweaks.anim
 internal class ConcurrentCloseOpenState<I : Any, S : Any> {
     private var pending: (() -> I?)? = null
     private var tappedAt = 0L
-    private var closingIconTouchedAt: Long? = null
+    var closingIconTouchedAt: Long? = null
+        private set
     private var owner: Any? = null
     private var retired = false
     var active: S? = null
@@ -55,7 +56,7 @@ internal class ConcurrentCloseOpenState<I : Any, S : Any> {
     }
 
     fun onHandlerEnded(handler: Any, cleanup: (S) -> Unit) {
-        closingIconTouchedAt = null
+        if (owner == null || isTracking(handler)) closingIconTouchedAt = null
         if (isTracking(handler)) active?.let { if (detach(it)) cleanup(it) }
     }
 

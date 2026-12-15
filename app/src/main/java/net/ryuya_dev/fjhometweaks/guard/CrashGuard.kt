@@ -242,20 +242,9 @@ object CrashGuard {
                         setProperty("disabled", state.disabled.toString())
                         setProperty("resetEpoch", state.resetEpoch.toString())
                     }
-                val tempFile = File(parent, "${file.name}.${System.nanoTime()}.tmp")
-                FileOutputStream(tempFile).use { fos ->
-                    props.store(fos, "FjHomeTweaks CrashGuard")
-                    fos.flush()
-                    fos.fd.sync()
+                file.writeAtomically { props.store(it, "FjHomeTweaks CrashGuard") }.also {
+                    if (!it) logWarn("CRASH_GUARD_RENAME_FAILED to=${file.absolutePath}")
                 }
-                if (!tempFile.renameTo(file)) {
-                    logWarn(
-                        "CRASH_GUARD_RENAME_FAILED from=${tempFile.absolutePath} to=${file.absolutePath}",
-                    )
-                    tempFile.delete()
-                    return@runCatching false
-                }
-                true
             }
             .onFailure { error -> logWarn("CRASH_GUARD_WRITE_FAILED file=${file.absolutePath}", error) }
             .getOrDefault(false)
@@ -296,5 +285,22 @@ object CrashGuard {
                 Log.w(TweaksConfig.LOG_TAG, message)
             }
         }
+    }
+}
+
+/** 同じディレクトリ内で同期書込し、書込・置換のどちらに失敗しても一時ファイルを片付ける。 */
+internal inline fun File.writeAtomically(write: (FileOutputStream) -> Unit): Boolean {
+    val tempFile = File.createTempFile(".$name.", ".tmp", absoluteFile.parentFile)
+    var replaced = false
+    try {
+        FileOutputStream(tempFile).use { stream ->
+            write(stream)
+            stream.flush()
+            stream.fd.sync()
+        }
+        replaced = tempFile.renameTo(this)
+        return replaced
+    } finally {
+        if (!replaced) tempFile.delete()
     }
 }

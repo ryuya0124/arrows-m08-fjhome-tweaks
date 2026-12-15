@@ -20,9 +20,10 @@ import android.window.IRecentsAnimationRunner
 import android.window.TaskSnapshot
 import android.window.TransitionInfo
 import java.lang.ref.WeakReference
-import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -46,9 +47,13 @@ internal object ParallelLaunchController {
                 setKeepAliveTime(10, TimeUnit.SECONDS)
                 allowCoreThreadTimeOut(true)
             }
+    private val remoteFinishes =
+        ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
+            Thread(task, "FjHomeTweaks-LaunchFinish").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
     private val starts = AtomicLong()
     private var latestStart = 0L
-    private var active: Session? = null
+    @Volatile private var active: Session? = null
     private var switchingLaunch = false
     @Volatile
     var retired = false
@@ -57,12 +62,12 @@ internal object ParallelLaunchController {
     private var claimedDownTime = -1L
     private var claimedDevice = -1
 
-    fun hasActiveSession() = active != null
+    fun hasActiveSession() = Looper.myLooper() == main.looper && active != null
 
     fun isSwitchingLaunch() = Looper.myLooper() == main.looper && switchingLaunch
 
     fun recordPendingLaunch(view: View, rect: Rect) {
-        active?.recordPendingLaunch(view, rect)
+        if (Looper.myLooper() == main.looper) active?.recordPendingLaunch(view, rect)
     }
 
     fun retire() {
@@ -96,10 +101,10 @@ internal object ParallelLaunchController {
                 val surfaces = HashSet<SurfaceControl>()
                 collectLaunchSurfaces(surfaces, apps)
                 collectLaunchSurfaces(surfaces, wallpapers)
-                info?.releaseAllSurfaces()
+                runCatching { info?.releaseAllSurfaces() }
                 val opening =
                     apps?.firstOrNull {
-                        it.mode == RemoteAnimationTarget.MODE_OPENING && it.leash.isValid
+                        it.mode == RemoteAnimationTarget.MODE_OPENING && it.leash?.isValid == true
                     }
                 val view = source.get()
                 if (
@@ -109,14 +114,17 @@ internal object ParallelLaunchController {
                         view == null ||
                         opening == null
                 ) {
-                    surfaces.forEach { it.release() }
+                    surfaces.forEach { runCatching { it.release() } }
                     completion.finish(if (opening == null) null else true)
                     return@postAtFrontOfQueue
                 }
                 latestStart = sequence
                 active?.let { it.finish(it.animator.target >= 0.5f) }
                 val closing =
-                    apps.firstOrNull { it.mode == RemoteAnimationTarget.MODE_CLOSING && isHome(it) }
+                    apps.firstOrNull {
+                        it.mode == RemoteAnimationTarget.MODE_CLOSING &&
+                            it.leash?.isValid == true && isHome(it)
+                    }
                 runCatching {
                         val session = Session(this, view, completion, opening, closing, surfaces)
                         active = session
@@ -126,10 +134,10 @@ internal object ParallelLaunchController {
                     }
                     .onFailure {
                         Log.w(TweaksConfig.LOG_TAG, "並列起動の初期化に失敗しました", it)
-                        val session = active
+                        val session = active?.takeIf { it.completion === completion }
                         if (session != null) session.finish(true)
                         else {
-                            surfaces.forEach { surface -> surface.release() }
+                            surfaces.forEach { surface -> runCatching { surface.release() } }
                             completion.finish(true)
                         }
                     }
@@ -139,7 +147,7 @@ internal object ParallelLaunchController {
         override fun onAnimationCanceled(taskIds: IntArray?, taskSnapshots: Array<TaskSnapshot>?) {
             pending.get()?.close()
             main.post {
-                taskSnapshots?.forEach { it.hardwareBuffer?.close() }
+                taskSnapshots?.forEach { runCatching { it.hardwareBuffer?.close() } }
                 active
                     ?.takeIf { it.runner === this }
                     ?.let {
@@ -154,11 +162,11 @@ internal object ParallelLaunchController {
             transitionInfo: TransitionInfo?,
         ) {
             main.post {
-                transitionInfo?.releaseAllSurfaces()
+                runCatching { transitionInfo?.releaseAllSurfaces() }
                 val session = active?.takeIf { it.runner === this }
                 val surfaces = session?.surfaces ?: HashSet()
                 collectLaunchSurfaces(surfaces, apps)
-                if (session == null) surfaces.forEach { it.release() }
+                if (session == null) surfaces.forEach { runCatching { it.release() } }
                 else
                     runCatching { session.appeared(apps.orEmpty()) }
                         .onFailure {
@@ -209,7 +217,6 @@ internal object ParallelLaunchController {
                 ?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
                 ?.radius
                 ?.toFloat() ?: (32f * view.resources.displayMetrics.density)
-        private val transaction = SurfaceControl.Transaction()
         var currentView = view
             private set
 
@@ -247,6 +254,9 @@ internal object ParallelLaunchController {
         private val watchdog = Runnable { finish(animator.target >= 0.5f) }
         val animator: SpringProgressAnimator = SpringProgressAnimator(::renderSafely, ::settled)
         val gesture = Gesture(this)
+        private var cleanedUp = false
+        // 他の初期化に失敗してもネイティブ資源を残さないよう、最後に作成する。
+        private val transaction = SurfaceControl.Transaction()
 
         fun armWatchdog() {
             main.removeCallbacks(watchdog)
@@ -339,7 +349,10 @@ internal object ParallelLaunchController {
         fun appeared(targets: Array<out RemoteAnimationTarget>) {
             log("PARALLEL_LAUNCH_APPEARED tasks=${targets.joinToString { it.taskId.toString() }}")
             val nextHome =
-                targets.firstOrNull { it.mode == RemoteAnimationTarget.MODE_OPENING && isHome(it) }
+                targets.firstOrNull {
+                    it.mode == RemoteAnimationTarget.MODE_OPENING &&
+                        it.leash?.isValid == true && isHome(it)
+                }
             if (nextHome != null) {
                 main.removeCallbacks(expireSwitch)
                 pendingSwitch = null
@@ -354,7 +367,7 @@ internal object ParallelLaunchController {
                 targets.firstOrNull {
                     it.mode == RemoteAnimationTarget.MODE_OPENING &&
                         it.taskId != opening.taskId &&
-                        it.leash.isValid
+                        it.leash?.isValid == true
                 } ?: return
             val now = SystemClock.uptimeMillis()
             exitingTasks.removeAll { exit ->
@@ -364,7 +377,7 @@ internal object ParallelLaunchController {
                     true
                 }
             }
-            if (opening.leash.isValid) {
+            if (opening.leash?.isValid == true) {
                 val progress = animator.progress.coerceIn(0f, 1f)
                 exitingTasks.add(
                     0,
@@ -405,11 +418,11 @@ internal object ParallelLaunchController {
         }
 
         private fun render(progress: Float, offsetX: Float, offsetY: Float) {
-            check(opening.leash.isValid)
+            check(opening.leash?.isValid == true)
             // 物理状態は切り詰めず、描画関数の定義域だけを制限する。
             val p = progress.coerceIn(0f, 1f)
             frameTimeNanos = max(frameTimeNanos, animator.lastFrameTimeNanos)
-            val homeTarget = home?.takeIf { it.leash.isValid }
+            val homeTarget = home?.takeIf { it.leash?.isValid == true }
             val anchor = homeTarget?.screenSpaceBounds ?: opening.screenSpaceBounds
             homeProgress = p
             for (index in exitingTasks.indices) {
@@ -493,7 +506,7 @@ internal object ParallelLaunchController {
             while (index < exitingTasks.size) {
                 val exit = exitingTasks[index]
                 val t = exit.motion.fraction
-                if (!exit.target.leash.isValid || t >= 1f) {
+                if (exit.target.leash?.isValid != true || t >= 1f) {
                     transaction.hideTask(exit.target.leash)
                     exitingTasks.removeAt(index)
                     continue
@@ -534,17 +547,17 @@ internal object ParallelLaunchController {
             try {
                 for (exit in exitingTasks) transaction.hideTask(exit.target.leash)
                 exitingTasks.clear()
-                if (commit && opening.leash.isValid) {
+                if (commit && opening.leash?.isValid == true) {
                     frame.screenRect.set(opening.screenSpaceBounds)
                     transaction.drawTask(opening, frame, radius, 1f, 100, 0f)
                 } else {
                     transaction.hideTask(opening.leash)
                 }
                 home
-                    ?.takeIf { it.leash.isValid }
+                    ?.takeIf { it.leash?.isValid == true }
                     ?.let { transaction.drawHome(it, if (commit) homeScaleFor(1f) else 1f, 98) }
                 LaunchMethods.commit(transaction, choreographer, null)
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 Log.w(TweaksConfig.LOG_TAG, "最終フレームを適用できませんでした", error)
             } finally {
                 try {
@@ -557,17 +570,20 @@ internal object ParallelLaunchController {
         }
 
         fun cleanup() {
-            active = null
-            main.removeCallbacks(watchdog)
-            animator.stop()
-            gesture.reset()
-            main.removeCallbacks(expireSwitch)
-            choreographer.removeFrameCallback(exitTick)
+            if (cleanedUp) return
+            cleanedUp = true
+            if (active === this) active = null
+            runCatching { main.removeCallbacks(watchdog) }
+            runCatching { animator.stop() }
+            runCatching { gesture.reset() }
+            runCatching { main.removeCallbacks(expireSwitch) }
+            runCatching { choreographer.removeFrameCallback(exitTick) }
+            exitTickPending = false
             pendingSwitch = null
             exitingTasks.clear()
-            restoreIcon()
-            transaction.close()
-            surfaces.forEach { it.release() }
+            runCatching { restoreIcon() }
+            runCatching { transaction.close() }
+            surfaces.forEach { runCatching { it.release() } }
             surfaces.clear()
         }
     }
@@ -766,7 +782,7 @@ internal object ParallelLaunchController {
     }
 
     private fun finishRemote(controller: IRecentsAnimationController, commit: Boolean?) {
-        ForkJoinPool.commonPool().execute {
+        remoteFinishes.execute {
             if (commit != null)
                 runCatching { controller.setWillFinishToHome(commit) }
                     .onFailure { Log.w(TweaksConfig.LOG_TAG, "終了方向を設定できませんでした", it) }

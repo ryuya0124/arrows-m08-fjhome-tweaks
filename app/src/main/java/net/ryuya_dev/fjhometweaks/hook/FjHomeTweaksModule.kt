@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
@@ -38,6 +40,8 @@ import net.ryuya_dev.fjhometweaks.guard.GuardStatusProvider
  * FjHome を再起動せずにモジュール更新を無停止で差し替えられる。
  */
 class FjHomeTweaksModule : XposedModule() {
+    @Volatile private var pendingFinalizeReload: (() -> Unit)? = null
+    @Volatile private var hostVersionCode = 0L
     @Volatile private var wallpaperHook: MultiplePictureWallpaperFeatureHook? = null
     private val hooksInitialized = AtomicBoolean(false)
     private val reloadGeneration = AtomicInteger(0)
@@ -93,6 +97,7 @@ class FjHomeTweaksModule : XposedModule() {
         val classLoader = param.classLoader
         val appInfo = param.applicationInfo
         hostPackageName = param.packageName
+        hostVersionCode = resolveHostVersion(param.packageName, appInfo)
         hostClassLoader = classLoader
         hostApkPath = appInfo?.sourceDir
         hostDeDataDir = appInfo?.deviceProtectedDataDir
@@ -108,10 +113,14 @@ class FjHomeTweaksModule : XposedModule() {
      * ホットリロード開始前に遅延タスクと旧世代の非同期処理を無効化し、
      * 標準型のみで構成されたホスト情報を新世代モジュールへ引き継ぐ。
      */
+    @Synchronized
     override fun onHotReloading(param: HotReloadingParam): Boolean {
+        pendingFinalizeReload?.invoke()
         val loader = hostClassLoader ?: return false
         reloadGeneration.incrementAndGet()
         cancelScheduledTasks()
+        guardScheduler.shutdown()
+        dexWorker.shutdown()
         wallpaperHook?.clearAllState()
         if (hostPackageName == TweaksConfig.TARGET_PACKAGE) {
             ParallelLaunchController.retire()
@@ -127,6 +136,7 @@ class FjHomeTweaksModule : XposedModule() {
                 hostProcessName,
                 ArrayList(hostSplitSourceDirs),
                 hostPackageName,
+                hostVersionCode,
             ),
         )
         return true
@@ -135,6 +145,7 @@ class FjHomeTweaksModule : XposedModule() {
     /**
      * ホットリロード後に新世代フックを組み込み、組み込み完了時点で旧フックを無停止解除する。
      */
+    @Synchronized
     override fun onHotReloaded(param: HotReloadedParam) {
         configureDexKitModuleSafely()
 
@@ -174,6 +185,8 @@ class FjHomeTweaksModule : XposedModule() {
             savedList?.getOrNull(6) as? String
                 ?: fallbackInfo?.packageName
                 ?: processName.substringBefore(':').ifBlank { TweaksConfig.TARGET_PACKAGE }
+        hostVersionCode = (savedList?.getOrNull(7) as? Long)?.takeIf { it > 0L }
+            ?: resolveHostVersion(hostPackageName.orEmpty(), fallbackInfo)
         hostClassLoader = loader
         hostApkPath = apkPath
         hostDeDataDir = deDataDir
@@ -182,10 +195,12 @@ class FjHomeTweaksModule : XposedModule() {
         hostSplitSourceDirs = splits
         hooksInitialized.set(true)
 
+        val oldHandles = param.oldHookHandles
         val finalized = AtomicBoolean(false)
         val finalizeReload = {
             if (finalized.compareAndSet(false, true)) {
-                unhookOldHandles(param.oldHookHandles)
+                pendingFinalizeReload = null
+                unhookOldHandles(oldHandles)
                 log(
                     Log.INFO,
                     TweaksConfig.LOG_TAG,
@@ -194,14 +209,21 @@ class FjHomeTweaksModule : XposedModule() {
             }
         }
 
+        pendingFinalizeReload = finalizeReload
         val generation = reloadGeneration.incrementAndGet()
-        initializeForHost(generation = generation, onHooksReady = finalizeReload)
+        try {
+            initializeForHost(generation = generation, onHooksReady = finalizeReload)
+        } catch (error: Throwable) {
+            finalizeReload()
+            log(Log.ERROR, TweaksConfig.LOG_TAG, "ホットリロードの初期化に失敗しました", error)
+        }
     }
 
     /** 通常起動・ホットリロード共通の初期化フロー（CrashGuard 評価 → DexKit 解決＆フック → 健全性監視）。 */
+    @Synchronized
     private fun initializeForHost(generation: Int, onHooksReady: (() -> Unit)?) {
         val classLoader = hostClassLoader
-        if (classLoader == null) {
+        if (classLoader == null || reloadGeneration.get() != generation) {
             onHooksReady?.invoke()
             return
         }
@@ -211,7 +233,7 @@ class FjHomeTweaksModule : XposedModule() {
         val hostSignature =
             CrashGuard.hostSignatureForApk(
                 apkPath = hostApkPath,
-                hostVersionCode = 0L,
+                hostVersionCode = hostVersionCode,
                 splitSourceDirs = hostSplitSourceDirs.toTypedArray(),
             )
         val guardFile =
@@ -254,7 +276,7 @@ class FjHomeTweaksModule : XposedModule() {
                 deviceProtectedDataDir = hostDeDataDir,
                 dataDir = hostDataDir,
                 processName = hostProcessName,
-                hostVersionCode = 0L,
+                hostVersionCode = hostVersionCode,
                 splitSourceDirs = hostSplitSourceDirs,
             )
 
@@ -286,10 +308,21 @@ class FjHomeTweaksModule : XposedModule() {
             onHooksReady?.invoke()
         } else {
             dexWorker.execute {
-                if (reloadGeneration.get() != generation) return@execute
-                runDexBatchAndInstall(generation, cacheMissedHooks, targetInfo, context)
-                if (reloadGeneration.get() == generation) {
+                try {
+                    if (reloadGeneration.get() != generation) return@execute
+                    runDexBatchAndInstall(generation, cacheMissedHooks, targetInfo, context)
+                } catch (error: Throwable) {
+                    context.logError("DexKit 解析後のフック登録に失敗しました", error)
+                } finally {
                     onHooksReady?.invoke()
+                }
+                if (reloadGeneration.get() == generation) {
+                    reportGuardStatusToApp(
+                        blocked = false,
+                        strikes = CrashGuard.readState(guardFile).strikes,
+                        resetEpoch = begin.state.resetEpoch,
+                        resolverSource = lastResolverSource,
+                    )
                 }
             }
         }
@@ -336,16 +369,18 @@ class FjHomeTweaksModule : XposedModule() {
     ) {
         val scanners = missedHooks.associate { hook -> hook.featureId to hook::scanDexBindings }
         val resolvedMap = DexFeatureCache.resolveFeaturesBatch(scanners, targetInfo)
-        if (reloadGeneration.get() != generation) return
-
+        // 解析中はロックを持たず、旧世代の失効と各フックの登録だけを直列化する。
         for (hook in missedHooks) {
-            val bindings = resolvedMap[hook.featureId].orEmpty()
-            installFeatureSafely(
-                featureHook = hook,
-                context = context,
-                bindings = bindings,
-                resolverSource = if (bindings.isNotEmpty()) "dexkit_scan" else "reflection_fallback",
-            )
+            synchronized(this) {
+                if (reloadGeneration.get() != generation) return
+                val bindings = resolvedMap[hook.featureId].orEmpty()
+                installFeatureSafely(
+                    featureHook = hook,
+                    context = context,
+                    bindings = bindings,
+                    resolverSource = if (bindings.isNotEmpty()) "dexkit_scan" else "reflection_fallback",
+                )
+            }
         }
     }
 
@@ -357,7 +392,15 @@ class FjHomeTweaksModule : XposedModule() {
         resolverSource: String,
     ) {
         runCatching { featureHook.install(context, bindings) }
-            .onSuccess { ok -> if (ok) lastResolverSource = resolverSource }
+            .onSuccess { ok ->
+                if (!ok) return@onSuccess
+                // 複数の機能のうち一つでも復元に失敗した場合は代替解決を優先して報告する。
+                if (lastResolverSource != "reflection_fallback") {
+                    lastResolverSource =
+                        if (bindings.isNotEmpty() && !featureHook.lastUsedDexBinding) "reflection_fallback"
+                        else resolverSource
+                }
+            }
             .onFailure { error ->
                 context.logError(
                     "機能フック [${featureHook.featureId}] の初期化に失敗しました",
@@ -463,6 +506,19 @@ class FjHomeTweaksModule : XposedModule() {
                     method.invoke(null) as? Context
                 }
                 .getOrNull()
+
+        private fun resolveHostVersion(packageName: String, info: ApplicationInfo?): Long {
+            // Application 作成前の起動でもホストのバージョンを取得する。
+            if (info != null) {
+                runCatching { ApplicationInfo::class.java.getField("longVersionCode").getLong(info) }
+                    .getOrNull()?.takeIf { it > 0L }?.let { return it }
+            }
+            return runCatching {
+                currentApplicationContext()?.packageManager
+                    ?.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+                    ?.longVersionCode
+            }.getOrNull() ?: 0L
+        }
 
         private fun resolveProcessName(fallbackPackage: String): String =
             runCatching { Application.getProcessName() }

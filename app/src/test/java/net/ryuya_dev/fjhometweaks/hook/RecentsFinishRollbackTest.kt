@@ -8,13 +8,13 @@ import org.junit.Test
 class RecentsFinishRollbackTest {
     private class TaskInfo(val type: Int, val homeCategory: Boolean = false)
 
-    private class TaskState(val mTaskInfo: TaskInfo?)
+    private class TaskState(val mTaskInfo: Any?)
 
     private class RecentsController {
         var mStartApp = true
         var mWillFinishToHome = false
         var mState = 1
-        var mPausingTasks: ArrayList<TaskState>? = arrayListOf()
+        var mPausingTasks: ArrayList<TaskState?>? = arrayListOf()
         var mOpeningTasks: ArrayList<TaskState>? = arrayListOf()
     }
 
@@ -26,7 +26,7 @@ class RecentsFinishRollbackTest {
         mOpeningTasks = arrayListOf(second)
     }
     private val rollback = RecentsFinishRollback(RecentsController::class.java, TaskState::class.java) {
-        val info = it as TaskInfo
+        val info = it as? TaskInfo ?: return@RecentsFinishRollback null
         matchesHomeType(info.type, includeRecents = true) { info.homeCategory }
     }
 
@@ -106,6 +106,16 @@ class RecentsFinishRollbackTest {
 
     @Test fun missingOpeningTasks() {
         controller.mOpeningTasks = null
+        assertUnchanged()
+    }
+
+    @Test fun nullPausingEntryPreservesBothLists() {
+        controller.mPausingTasks!!.add(null)
+        assertUnchanged()
+    }
+
+    @Test fun unknownTaskInfoPreservesBothLists() {
+        controller.mPausingTasks!!.add(TaskState(Any()))
         assertUnchanged()
     }
 

@@ -83,6 +83,20 @@ class ConcurrentCloseOpenControllerTest {
     }
 
     @Test
+    fun delayedEndFromOtherHandlerKeepsCurrentTouchAndSession() {
+        state.record(100L) { "A" }
+        val session = checkNotNull(appear(8, now = 120L))
+        state.noteClosingIconTouchDown(140L)
+        state.onHandlerEnded(other) { error("別のハンドラーから終了されました") }
+        assertSame(session, state.active)
+        assertTrue(state.isTracking(handler))
+        assertEquals(140L, state.closingIconTouchedAt)
+        state.onHandlerEnded(handler) { assertSame(session, it) }
+        assertNull(state.closingIconTouchedAt)
+        assertNull(state.active)
+    }
+
+    @Test
     fun reverseOpenFractionPreservesSwitchPositionAndReachesIcon() {
         for (start in listOf(0.006f, 0.25f, 0.7f, 1f)) {
             assertEquals(start, reverseOpenFraction(start, start), 0f)

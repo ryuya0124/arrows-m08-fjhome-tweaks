@@ -32,4 +32,8 @@ object TweaksConfig {
 
     /** 既定値: 起動アニメーション復活は有効 */
     const val DEFAULT_RESTORE_OPEN_ANIMATION = true
+
+    internal inline fun parallelAnimationEnabled(read: (String, Boolean) -> Boolean): Boolean =
+        read(KEY_RESTORE_OPEN_ANIMATION, DEFAULT_RESTORE_OPEN_ANIMATION) &&
+            read(KEY_PARALLEL_LAUNCH_ANIMATION, DEFAULT_PARALLEL_LAUNCH_ANIMATION)
 }

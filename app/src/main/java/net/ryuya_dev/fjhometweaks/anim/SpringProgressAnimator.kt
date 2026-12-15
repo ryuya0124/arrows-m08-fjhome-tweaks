@@ -139,7 +139,7 @@ internal class SpringProgressAnimator(
     }
 
     fun updateScrub(value: Float, x: Float, y: Float) {
-        if (!scrubbing) return
+        if (!scrubbing || !value.isFinite() || !x.isFinite() || !y.isFinite()) return
         val now = frames.uptimeMillis()
         val dt = (now - lastScrub).coerceAtLeast(1L) / 1000f
         horizontal.reset(x, ((x - offsetX) / dt).coerceIn(-4000f, 4000f))
@@ -151,11 +151,13 @@ internal class SpringProgressAnimator(
 
     fun endScrub(velocityProgressPerSec: Float, velocityYPxPerSec: Float) {
         if (!scrubbing) return
-        val toHome = velocityYPxPerSec < -600f || velocityProgressPerSec < -1.2f || progress < 0.55f
+        val progressSpeed = velocityProgressPerSec.takeIf { it.isFinite() } ?: 0f
+        val verticalSpeed = velocityYPxPerSec.takeIf { it.isFinite() } ?: 0f
+        val toHome = verticalSpeed < -600f || progressSpeed < -1.2f || progress < 0.55f
         // フリックの向きはそのまま使い、残距離に比例して初速を抑える。
         val speed =
-            if (toHome) (velocityProgressPerSec * 0.10f).coerceIn(-0.4f, 0.2f) * progress
-            else (velocityProgressPerSec * 0.5f).coerceIn(-0.5f, 2f) * (1f - progress)
+            if (toHome) (progressSpeed * 0.10f).coerceIn(-0.4f, 0.2f) * progress
+            else (progressSpeed * 0.5f).coerceIn(-0.5f, 2f) * (1f - progress)
         animateTo(if (toHome) 0f else 1f, speed)
     }
 
@@ -185,7 +187,8 @@ internal class SpringProgressAnimator(
         if (!running) return
         if (firstFrame < 0L) firstFrame = frameTimeNanos
         lastFrameTimeNanos = frameTimeNanos
-        val seconds = (frameTimeNanos - firstFrame) * 1e-9 + 1.0 / 120.0
+        val elapsedNanos = (frameTimeNanos - firstFrame).coerceAtLeast(0L)
+        val seconds = elapsedNanos * 1e-9 + 1.0 / 120.0
         motion.sample(seconds)
         horizontal.sample(seconds)
         vertical.sample(seconds)

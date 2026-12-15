@@ -11,6 +11,9 @@ interface FjHomeFeatureHook {
     /** ログおよびキャッシュ識別用の機能 ID */
     val featureId: String
 
+    /** 登録時に対象メソッドを DexKit の情報だけで復元できたか。 */
+    val lastUsedDexBinding: Boolean get() = false
+
     /**
      * DexKit を用いて難読化・アプデ耐性のあるターゲット情報（メソッドディスクリプタ等）を解析する。
      *

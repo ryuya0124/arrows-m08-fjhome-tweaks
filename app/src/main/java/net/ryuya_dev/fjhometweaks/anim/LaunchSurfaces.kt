@@ -39,7 +39,7 @@ internal fun collectLaunchSurfaces(
     targets: Array<RemoteAnimationTarget>?,
 ) {
     targets?.forEach {
-        surfaces.add(it.leash)
+        it.leash?.let(surfaces::add)
         it.startLeash?.let(surfaces::add)
     }
 }
@@ -84,8 +84,8 @@ internal fun Transaction.drawTask(
     LaunchMethods.shadow(this, leash, shadow)
 }
 
-internal fun Transaction.hideTask(leash: SurfaceControl) {
-    if (!leash.isValid) return
+internal fun Transaction.hideTask(leash: SurfaceControl?) {
+    if (leash == null || !leash.isValid) return
     LaunchMethods.shadow(this, leash, 0f)
     setAlpha(leash, 0f).setVisibility(leash, false)
 }

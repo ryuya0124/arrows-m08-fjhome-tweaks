@@ -14,6 +14,7 @@ import java.util.zip.ZipFile
 import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.CrashGuard
+import net.ryuya_dev.fjhometweaks.guard.writeAtomically
 import org.luckypray.dexkit.DexKitBridge
 
 /**
@@ -168,34 +169,34 @@ object DexFeatureCache {
     private fun ensureNativeLoaded() {
         if (nativeLoaded) return
         val info = moduleInfo
-        val abis = if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
+        loadNativeWithFallback(
+            {
+                val dir = checkNotNull(info?.nativeLibraryDir?.takeIf { it.isNotBlank() })
+                val library = File(dir, "libdexkit.so")
+                check(library.isFile)
+                System.load(library.absolutePath)
+            },
+            {
+                val source = checkNotNull(info?.sourceDir?.takeIf { it.isNotBlank() })
+                val abis = if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
+                val entry = checkNotNull(findStoredNativeEntry(File(source), abis))
+                System.load("$source!/$entry")
+            },
+            { System.loadLibrary("dexkit") },
+        )
+        nativeLoaded = true
+    }
 
-        val extracted =
-            info?.nativeLibraryDir
-                ?.takeIf { it.isNotBlank() }
-                ?.let { File(it, "libdexkit.so") }
-                ?.takeIf { it.isFile }
-        if (extracted != null) {
-            System.load(extracted.absolutePath)
-            nativeLoaded = true
-            return
-        }
-
-        val sourceDir = info?.sourceDir?.takeIf { it.isNotBlank() }
-        if (sourceDir != null) {
-            val apk = File(sourceDir)
-            if (apk.isFile) {
-                val storedEntry = findStoredNativeEntry(apk, abis)
-                if (storedEntry != null) {
-                    System.load("$sourceDir!/$storedEntry")
-                    nativeLoaded = true
-                    return
-                }
+    internal fun loadNativeWithFallback(vararg candidates: () -> Unit) {
+        require(candidates.isNotEmpty())
+        for ((index, load) in candidates.withIndex()) {
+            try {
+                load()
+                return
+            } catch (error: Throwable) {
+                if (index == candidates.lastIndex) throw error
             }
         }
-
-        System.loadLibrary("dexkit")
-        nativeLoaded = true
     }
 
     private fun findStoredNativeEntry(apk: File, abis: Array<String>): String? =
@@ -269,7 +270,7 @@ object DexFeatureCache {
             .getOrNull()
     }
 
-    private fun writeDiskEntries(cacheFile: File, newEntries: Map<String, CachedEntry>) {
+    internal fun writeDiskEntries(cacheFile: File, newEntries: Map<String, CachedEntry>) {
         val parent = cacheFile.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) return
         val lockFile = File(parent, "${cacheFile.name}.lock")
@@ -287,15 +288,7 @@ object DexFeatureCache {
                         for ((k, v) in newEntries) {
                             props.setProperty(k, encodeEntry(v))
                         }
-                        val tempFile = File(parent, "${cacheFile.name}.${System.nanoTime()}.tmp")
-                        FileOutputStream(tempFile).use { fos ->
-                            props.store(fos, "FjHomeTweaks DexKit Cache")
-                            fos.flush()
-                            fos.fd.sync()
-                        }
-                        if (!tempFile.renameTo(cacheFile)) {
-                            tempFile.delete()
-                        }
+                        cacheFile.writeAtomically { props.store(it, "FjHomeTweaks DexKit Cache") }
                     } finally {
                         runCatching { lock?.release() }
                     }

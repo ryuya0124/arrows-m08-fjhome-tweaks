@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.content.ContextWrapper
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -118,11 +119,11 @@ private constructor(
     }
 
     companion object {
-        private var cached: Api? = null
-        private var unavailable: ClassLoader? = null
+        @Volatile private var cached: Api? = null
+        @Volatile private var unavailable: ClassLoader? = null
 
         fun create(source: View): FloatingIconOverlay? {
-            if (!source.isAttachedToWindow) return null
+            if (Looper.myLooper() != Looper.getMainLooper() || !source.isAttachedToWindow) return null
             val loader = source.context.classLoader
             if (loader === unavailable) return null
             val api =
@@ -145,11 +146,13 @@ private constructor(
                         api.create.invoke(null, launcher, source, null, null, true, RectF(), true)
                             as View
                     overlay = FloatingIconOverlay(api, icon, dragLayer)
-                    val listener = api.listener.get(icon) as View
-                    try {
-                        api.setListener.invoke(listener, null as Any?)
-                    } finally {
-                        (listener.parent as? ViewGroup)?.removeView(listener)
+                    val listener = api.listener.get(icon) as? View
+                    if (listener != null) {
+                        try {
+                            api.setListener.invoke(listener, null as Any?)
+                        } finally {
+                            (listener.parent as? ViewGroup)?.removeView(listener)
+                        }
                     }
                     overlay
                 }

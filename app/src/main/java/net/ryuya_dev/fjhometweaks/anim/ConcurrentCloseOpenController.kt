@@ -59,7 +59,7 @@ internal object ConcurrentCloseOpenController {
         val opening =
             targets.firstOrNull {
                 it.mode == RemoteAnimationTarget.MODE_OPENING &&
-                    it.leash.isValid &&
+                    it.leash?.isValid == true &&
                     state.acceptsTask(
                         it.taskId,
                         closingTaskId,
@@ -67,6 +67,14 @@ internal object ConcurrentCloseOpenController {
                     ) &&
                     !isHome(it)
             } ?: return false
+        val leash = opening.leash ?: return false
+        fun showOpening(layer: Int? = null) {
+            if (!leash.isValid) return
+            SurfaceControl.Transaction().use {
+                if (layer != null) it.setLayer(leash, layer)
+                it.setAlpha(leash, 1f).setVisibility(leash, true).apply()
+            }
+        }
         val now = SystemClock.uptimeMillis()
         val session =
             state.claim(
@@ -87,7 +95,7 @@ internal object ConcurrentCloseOpenController {
             session.collectSurfaces(targets, opening, animator != null)
             safely("遷移情報のサーフェスを解放できませんでした") { transitionInfo?.releaseAllSurfaces() }
             session.playback.start(
-                animator?.let { NativeTask(it, opening.leash) },
+                animator?.let { NativeTask(it, leash) },
                 onStart = { layer, reversed, previousFraction ->
                     val message = when {
                         animator == null ->
@@ -101,16 +109,11 @@ internal object ConcurrentCloseOpenController {
                     }
                     Log.i(TweaksConfig.LOG_TAG, message)
                 },
-                showFallback = { layer ->
-                    // 純正の生成に失敗したときも、新しいアプリを前面に表示して終了する。
-                    SurfaceControl.Transaction().use {
-                        it.setLayer(opening.leash, layer).setAlpha(opening.leash, 1f)
-                            .setVisibility(opening.leash, true).apply()
-                    }
-                },
+                showFallback = ::showOpening,
             )
         }.onFailure {
             Log.w(TweaksConfig.LOG_TAG, "同時起動を開始できなかったため遷移を終了します", it)
+            safely("起動先の表示を復元できませんでした") { showOpening() }
             session.finish()
         }
         return true
@@ -145,21 +148,24 @@ internal object ConcurrentCloseOpenController {
         private fun closeTransaction() {
             if (closed) return
             closed = true
-            transaction.close()
+            safely("描画トランザクションを閉じられませんでした") { transaction.close() }
         }
 
         private var reverseDriver: ValueAnimator? = null
+        private fun findValueAnimator(candidate: Animator): ValueAnimator? = when (candidate) {
+            is ValueAnimator -> candidate
+            is AnimatorSet -> candidate.childAnimations.firstNotNullOfOrNull(::findValueAnimator)
+            else -> null
+        }
+
         private val valueAnimator: ValueAnimator?
-            get() = when (animator) {
-                is AnimatorSet -> animator.childAnimations.firstOrNull() as? ValueAnimator
-                else -> animator as? ValueAnimator
-            }
+            get() = findValueAnimator(animator)
 
         override val openingFraction: Float?
             get() = valueAnimator?.animatedFraction?.coerceIn(0f, 1f)
 
         override fun start(layer: Int, ended: (Boolean) -> Unit) {
-            animator.addListener(object : AnimatorListenerAdapter() {
+            val listener = object : AnimatorListenerAdapter() {
                 private var cancelled = false
 
                 override fun onAnimationCancel(animation: Animator) {
@@ -174,10 +180,17 @@ internal object ConcurrentCloseOpenController {
                         closeTransaction()
                     }
                 }
-            })
-            // マージ直後のタスクは非表示なので、純正の初回描画までは透明のまま前面に置く。
-            transaction.setLayer(leash, layer).setAlpha(leash, 0f).setVisibility(leash, true).apply()
-            animator.start()
+            }
+            try {
+                animator.addListener(listener)
+                // マージ直後のタスクは非表示なので、純正の初回描画までは透明のまま前面に置く。
+                transaction.setLayer(leash, layer).setAlpha(leash, 0f).setVisibility(leash, true).apply()
+                animator.start()
+            } catch (error: Throwable) {
+                closeTransaction()
+                runCatching { animator.removeListener(listener) }
+                throw error
+            }
         }
 
         override fun reverse(startFraction: Float): Boolean {
@@ -258,12 +271,12 @@ internal object ConcurrentCloseOpenController {
         ) {
             if (native) {
                 // 純正に渡した参照は、後の通知に剰余ターゲットとして現れても手動解放しない。
-                nativeSurfaces.add(opening.leash)
+                opening.leash?.let(nativeSurfaces::add)
                 opening.startLeash?.let(nativeSurfaces::add)
                 surfaces.removeAll(nativeSurfaces)
             }
             for (target in targets) {
-                if (target.leash !in nativeSurfaces) surfaces.add(target.leash)
+                target.leash?.let { if (it !in nativeSurfaces) surfaces.add(it) }
                 target.startLeash?.let { if (it !in nativeSurfaces) surfaces.add(it) }
             }
         }

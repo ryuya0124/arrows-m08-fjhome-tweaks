@@ -6,6 +6,7 @@ import android.util.ArrayMap
 import android.view.SurfaceControl
 import android.window.RemoteTransition
 import android.window.TransitionInfo
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import net.ryuya_dev.fjhometweaks.anim.isHomeTask
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
@@ -14,6 +15,9 @@ import org.luckypray.dexkit.wrap.DexMethod
 
 class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
     override val featureId = "systemui_parallel_anim"
+
+    override var lastUsedDexBinding = false
+        private set
 
     private companion object {
         const val HANDLER_CLASS = "com.android.wm.shell.transition.RemoteTransitionHandler"
@@ -54,21 +58,40 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
         fun resolveMethod(key: String) = dexBindings[key]?.let {
             runCatching { DexMethod(it).getMethodInstance(loader) }.getOrNull()
         }
-        fun isEnabled() = context.isEnabled(
-            TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
-            TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
-        )
+        fun isEnabled() = TweaksConfig.parallelAnimationEnabled(context::isEnabled)
 
-        val support = resolveMethod("support_method")
+        val dexSupport = resolveMethod("support_method")
+        val dexStart = resolveMethod("start_method")
+        lastUsedDexBinding = dexSupport != null && dexStart != null
+        val support = dexSupport
             ?: loader.loadClass("com.android.wm.shell.transition.TransitionAnimationHelper")
                 .getDeclaredMethod("supportParallelAnimation")
-        val supportFields = support.declaringClass.declaredFields.filter {
-            Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaObjectType
-        }
-        val supportField = (supportFields.firstOrNull { it.name == "sSupportParallelAnimation" }
-            ?: supportFields.first()).apply { isAccessible = true }
+        val supportField = runCatching {
+            val supportFields = support.declaringClass.declaredFields.filter {
+                Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaObjectType
+            }
+            (supportFields.firstOrNull { it.name == "sSupportParallelAnimation" }
+                ?: supportFields.singleOrNull())?.apply { isAccessible = true }
+        }.getOrNull()
+        if (supportField == null) context.logWarn("並列アニメーションのキャッシュを特定できませんでした")
 
-        val start = resolveMethod("start_method")
+        fun syncSupport() = isEnabled().also { enabled ->
+            supportField?.let { runCatching { it.set(null, enabled) } }
+        }
+        syncSupport()
+        context.xposed.hook(support).intercept { syncSupport() }
+
+        runCatching { installBridge(context, dexStart, ::syncSupport) }
+            .onFailure { context.logWarn("並列起動のブリッジ復元を登録できませんでした", it) }
+        runCatching { installFinishRollback(context, ::isEnabled) }
+            .onFailure { context.logWarn("並列起動のホーム復帰フックを登録できませんでした", it) }
+        context.logInfo("SystemUI の並列アニメーションフックを有効化しました ($support)")
+        return true
+    }
+
+    private fun installBridge(context: HookContext, dexStart: Method?, syncSupport: () -> Boolean) {
+        val loader = context.classLoader
+        val start = dexStart
             ?: loader.loadClass(HANDLER_CLASS).getDeclaredMethod(
                 "startAnimation",
                 IBinder::class.java,
@@ -81,33 +104,28 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             !Modifier.isStatic(it.modifiers) && ArrayMap::class.java.isAssignableFrom(it.type)
         }
         val requestedRemotes = (mapFields.firstOrNull { it.name == "mRequestedRemotes" }
-            ?: mapFields.first()).apply { isAccessible = true }
-
-        // インライン化された呼び出し元も同じ設定を参照するよう、純正のキャッシュを更新する。
-        supportField.set(null, isEnabled())
-        context.xposed.hook(support).intercept { isEnabled() }
+            ?: mapFields.singleOrNull())?.apply { isAccessible = true }
+        if (requestedRemotes == null) {
+            context.logWarn("リモート遷移のマップを特定できないためブリッジ復元を省略します")
+            return
+        }
         context.xposed.hook(start).intercept { chain ->
             runCatching {
-                val enabled = isEnabled()
-                supportField.set(null, enabled)
-                if (enabled) {
-                    val token = chain.args[0] as IBinder
-                    val remotes = requestedRemotes.get(chain.thisObject) as ArrayMap<*, *>
-                    val remote = remotes[token] as? RemoteTransition
-                    if (remote?.debugName == "QuickstepLaunch" && remote.recentsAnimationRunner == null) {
-                        ParallelTransitionBridge.queryRecentsRunner(remote)?.let { runner ->
-                            remote.setRecentsAnimationRunner(runner)
-                            context.logInfo("PARALLEL_BRIDGE_RESTORED token=$token")
-                        }
+                if (!syncSupport()) return@runCatching
+                val token = chain.args.firstOrNull() as? IBinder ?: return@runCatching
+                val handler = chain.thisObject ?: return@runCatching
+                val remotes = requestedRemotes.get(handler) as? ArrayMap<*, *>
+                    ?: return@runCatching
+                val remote = remotes[token] as? RemoteTransition
+                if (remote?.debugName == "QuickstepLaunch" && remote.recentsAnimationRunner == null) {
+                    ParallelTransitionBridge.queryRecentsRunner(remote)?.let { runner ->
+                        remote.setRecentsAnimationRunner(runner)
+                        context.logInfo("PARALLEL_BRIDGE_RESTORED token=$token")
                     }
                 }
             }.onFailure { context.logWarn("並列起動を準備できないため純正の遷移処理を続行します", it) }
             chain.proceed()
         }
-        context.logInfo("SystemUI の並列アニメーションフックを有効化しました ($support, $start)")
-        runCatching { installFinishRollback(context, ::isEnabled) }
-            .onFailure { context.logWarn("並列起動のホーム復帰フックを登録できませんでした", it) }
-        return true
     }
 
     private fun installFinishRollback(context: HookContext, isEnabled: () -> Boolean) {
@@ -131,13 +149,14 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
         }
         val taskState = loader.loadClass("${RECENTS_HANDLER}\$TaskState")
         val rollback = RecentsFinishRollback(controller, taskState) { info ->
-            isHomeTask(info as ActivityManager.RunningTaskInfo, includeRecents = true)
+            (info as? ActivityManager.RunningTaskInfo)?.let { isHomeTask(it, includeRecents = true) }
         }
         context.xposed.hook(finish).intercept { chain ->
+            val controllerObj = chain.thisObject ?: return@intercept chain.proceed()
             if (isEnabled()) {
                 runCatching {
-                    val toHome = chain.args[0] as Boolean
-                    rollback.normalize(chain.thisObject!!, toHome) { moved, remaining ->
+                    val toHome = chain.args.firstOrNull() as? Boolean ?: return@runCatching
+                    rollback.normalize(controllerObj, toHome) { moved, remaining ->
                         context.logInfo(
                             "PARALLEL_FINISH_ROLLBACK_NORMALIZED moved=$moved remaining=$remaining"
                         )

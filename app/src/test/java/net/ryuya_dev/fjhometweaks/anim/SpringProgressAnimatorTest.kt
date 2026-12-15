@@ -71,6 +71,39 @@ class SpringProgressAnimatorTest {
     private data class Times(val half: Int, val ninety: Int, val ninetyFive: Int, val settle: Int)
 
     @Test
+    fun backwardFrameTimeClampsToFirstSampleAndSettles() {
+        val run = Run(60)
+        run.animator.startOpen()
+        run.frames.tick(600)
+        val first = run.animator.progress
+        run.frames.tick(-601)
+        assertEquals(first, run.animator.progress, 0f)
+        run.frames.tick(600)
+        run.measure()
+    }
+
+    @Test
+    fun invalidScrubSamplesAreIgnoredAndInvalidSpeedsSettleAsZero() {
+        for (invalid in listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)) {
+            val run = Run(60)
+            with(run.animator) {
+                beginScrub()
+                updateScrub(0.75f, 4f, -6f)
+                updateScrub(invalid, 1f, 2f)
+                updateScrub(0f, invalid, 2f)
+                updateScrub(0f, 1f, invalid)
+                assertEquals(0.75f, progress, 0f)
+                assertEquals(4f, offsetX, 0f)
+                assertEquals(-6f, offsetY, 0f)
+                endScrub(invalid, invalid)
+                assertEquals(1f, target, 0f)
+            }
+            run.measure()
+            assertEquals(true, run.committed)
+        }
+    }
+
+    @Test
     fun reverseCloseMatchesOpeningAtBothFrameRates() {
         for (hz in listOf(60, 120)) {
             val opening = Run(hz).apply { animator.startOpen() }.measure()

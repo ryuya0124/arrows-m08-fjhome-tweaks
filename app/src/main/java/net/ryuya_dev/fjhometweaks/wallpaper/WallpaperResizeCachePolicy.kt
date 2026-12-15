@@ -54,7 +54,8 @@ internal class WallpaperResizeCachePolicy(
     private var lastRealBitmapWidth: Int = 0
     private var lastRealBitmapHeight: Int = 0
     private var fallbackDeadlineMs: Long = 0L
-    private var blackFallbackStreakStartMs: Long = 0L
+    internal var blackFallbackStreakStartMs: Long = 0L
+        private set
 
     /**
      * `WallpaperService.Engine.onSurfaceChanged` でサーフェス寸法が変化した際に呼び出す。
@@ -68,6 +69,7 @@ internal class WallpaperResizeCachePolicy(
         lastSurfaceWidth = width
         lastSurfaceHeight = height
         if (changed) {
+            blackFallbackStreakStartMs = 0L
             fallbackDeadlineMs = nowMs + fallbackWindowMs
         }
     }
@@ -205,6 +207,9 @@ internal class WallpaperResizeCachePolicy(
             dstBottom: Float,
         ): Boolean {
             if (canvasWidth <= 1 || canvasHeight <= 1) return false
+            if (!dstLeft.isFinite() || !dstTop.isFinite() ||
+                !dstRight.isFinite() || !dstBottom.isFinite()
+            ) return false
             val dstWidth = dstRight - dstLeft
             val dstHeight = dstBottom - dstTop
             if (dstWidth < canvasWidth * MIN_COVERAGE_RATIO || dstHeight < canvasHeight * MIN_COVERAGE_RATIO) {

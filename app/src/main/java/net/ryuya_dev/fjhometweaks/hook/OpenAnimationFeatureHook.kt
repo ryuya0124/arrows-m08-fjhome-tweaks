@@ -2,9 +2,11 @@ package net.ryuya_dev.fjhometweaks.hook
 
 import android.app.ActivityOptions
 import android.view.View
+import io.github.libxposed.api.XposedInterface.HookHandle
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
@@ -23,6 +25,9 @@ import org.luckypray.dexkit.wrap.DexMethod
  */
 class OpenAnimationFeatureHook : FjHomeFeatureHook {
     override val featureId: String = TweaksConfig.KEY_RESTORE_OPEN_ANIMATION
+
+    override var lastUsedDexBinding = false
+        private set
 
     private val installed = AtomicBoolean(false)
     private val consecutiveErrors = AtomicInteger(0)
@@ -96,18 +101,34 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
     override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
         if (!installed.compareAndSet(false, true)) return true
 
+        val handles = mutableListOf<HookHandle>()
+        var success = false
+        try {
+            success = registerHooks(context, dexBindings, handles)
+            return success
+        } finally {
+            if (!success) {
+                handles.asReversed().forEach { runCatching { it.unhook() } }
+                installed.set(false)
+            }
+        }
+    }
+
+    private fun registerHooks(
+        context: HookContext,
+        dexBindings: Map<String, String>,
+        handles: MutableList<HookHandle>,
+    ): Boolean {
         val classLoader = context.classLoader
         val fromDex = resolveFromDexBinding(classLoader, dexBindings, context)
         val launchOptionsMethod = fromDex ?: resolveByFallbackReflection(classLoader)
         if (launchOptionsMethod == null) {
-            installed.set(false)
             context.logError("起動オプション取得メソッドを解決できませんでした")
             return false
         }
 
         val wrapperBinding = resolveWrapperBinding(launchOptionsMethod.returnType)
         if (wrapperBinding == null) {
-            installed.set(false)
             context.logError(
                 "戻り値ラッパー型 (${launchOptionsMethod.returnType.name}) の構造を解決できませんでした",
             )
@@ -116,14 +137,13 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
 
         val makeRemoteMethods = findMakeRemoteAnimationMethods()
         if (makeRemoteMethods.isEmpty()) {
-            installed.set(false)
             context.logError("ActivityOptions.makeRemoteAnimation が見つかりませんでした")
             return false
         }
 
         // getActivityLaunchOptions 実行中に生成される RemoteAnimation 版 ActivityOptions を捕捉
         for (makeRemoteMethod in makeRemoteMethods) {
-            context.xposed.hook(makeRemoteMethod).intercept { chain ->
+            handles += context.xposed.hook(makeRemoteMethod).intercept { chain ->
                 val result = chain.proceed()
                 val state = captureState.get()
                 if (state != null && state.depth > 0 && result is ActivityOptions) {
@@ -134,7 +154,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         }
 
         // ClipReveal へ差し替えられた戻り値を、捕捉済みの RemoteAnimation 版へ安全に差し戻す
-        context.xposed.hook(launchOptionsMethod).intercept { chain ->
+        handles += context.xposed.hook(launchOptionsMethod).intercept { chain ->
             if (
                 circuitBroken ||
                     !context.isEnabled(
@@ -194,7 +214,8 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             }
         }
 
-        val sourceLabel = if (fromDex != null) "dexkit" else "reflection"
+        lastUsedDexBinding = fromDex != null
+        val sourceLabel = if (lastUsedDexBinding) "dexkit" else "reflection"
         context.logInfo(
             "起動アニメーション復活フックを有効化しました (source=$sourceLabel, target=${launchOptionsMethod.declaringClass.name}#${launchOptionsMethod.name}, makeRemote=${makeRemoteMethods.size}件)",
         )
@@ -258,7 +279,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             }
             val optionsField =
                 wrapperClass.declaredFields
-                    .firstOrNull { it.type == ActivityOptions::class.java }
+                    .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == ActivityOptions::class.java }
                     ?.apply { isAccessible = true } ?: return null
 
             for (ctor in wrapperClass.declaredConstructors) {
@@ -272,7 +293,10 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
                     }
                 val callbackField =
                     wrapperClass.declaredFields
-                        .firstOrNull { it != optionsField && otherType.isAssignableFrom(it.type) }
+                        .firstOrNull {
+                            !Modifier.isStatic(it.modifiers) && it != optionsField &&
+                                otherType.isAssignableFrom(it.type)
+                        }
                         ?.apply { isAccessible = true } ?: continue
 
                 ctor.isAccessible = true

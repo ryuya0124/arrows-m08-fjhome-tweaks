@@ -35,23 +35,37 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
     private val launchView = ThreadLocal<View>()
     private val bypassResumedForConcurrentLaunch = ThreadLocal<Boolean>()
 
-    override fun scanDexBindings(bridge: DexKitBridge): Map<String, String>? =
-        bridge
-            .findMethod {
-                matcher {
-                    addEqString("QuickstepLaunch")
-                    paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
+    override var lastUsedDexBinding = false
+        private set
+
+    override fun scanDexBindings(bridge: DexKitBridge): Map<String, String>? {
+        val primary = bridge.findMethod {
+            matcher {
+                addEqString("QuickstepLaunch")
+                paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
+            }
+        }.firstOrNull { it.isMethod && it.returnTypeName != "void" }
+        val launch = primary ?: bridge.findMethod {
+            matcher {
+                paramTypes("android.view.View", "com.android.launcher3.model.data.ItemInfo")
+                addInvoke {
+                    declaredClass(ActivityOptions::class.java)
+                    name("makeRemoteAnimation")
                 }
             }
-            .singleOrNull()
-            ?.let { mapOf("launch_method" to it.descriptor) }
+        }.firstOrNull { it.isMethod && it.returnTypeName != "void" }
+        return launch?.let { mapOf("launch_method" to it.descriptor) }
+    }
 
     override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
         val loader = context.classLoader
-        val launch =
+        val dexLaunch =
             dexBindings["launch_method"]?.let {
                 runCatching { DexMethod(it).getMethodInstance(loader) }.getOrNull()
             }
+        lastUsedDexBinding = dexLaunch != null
+        val launch =
+            dexLaunch
                 ?: loader
                     .loadClass("com.android.launcher3.QuickstepTransitionManager")
                     .getDeclaredMethod(
@@ -156,9 +170,9 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
 
         val originalInput = context.xposed.getInvoker(input).setType(Invoker.Type.ORIGIN)
         context.xposed.hook(input).intercept { chain ->
-            val event = chain.args[0] as? MotionEvent
             val consumed =
-                event != null &&
+                runCatching {
+                    val event = chain.args.firstOrNull() as? MotionEvent ?: return@runCatching false
                     ParallelLaunchController.onInputEvent(event) { displayId, cancelOriginal ->
                         val monitor =
                             if (getter != null) getter.invoke(chain.thisObject, displayId)
@@ -180,6 +194,8 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                             true
                         }
                     }
+                }.onFailure { context.logWarn("入力処理に失敗したため純正処理へ戻します", it) }
+                    .getOrDefault(false)
             if (consumed) null else chain.proceed()
         }
 
@@ -247,15 +263,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
     }
 
     private fun parallelAnimationEnabled(context: HookContext): Boolean =
-        !ParallelLaunchController.retired &&
-            context.isEnabled(
-                TweaksConfig.KEY_RESTORE_OPEN_ANIMATION,
-                TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION,
-            ) &&
-            context.isEnabled(
-                TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
-                TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
-            )
+        !ParallelLaunchController.retired && TweaksConfig.parallelAnimationEnabled(context::isEnabled)
 
     private fun installConcurrentCloseOpenHooks(
         context: HookContext,
@@ -301,7 +309,9 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             ).apply { isAccessible = true }
             fun create(handler: Any, view: View, opening: RemoteAnimationTarget): Animator? {
                 if (!view.isAttachedToWindow) return null
-                val transitionManager = getManager.invoke(container.get(handler))
+                val containerObj = container.get(handler)
+                if (!launcher.isInstance(containerObj)) return null
+                val transitionManager = getManager.invoke(containerObj) ?: return null
                 return getOpening.invoke(
                     transitionManager,
                     view,
@@ -363,16 +373,17 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                             return@runCatching false
 
                         @Suppress("UNCHECKED_CAST")
-                        val targets = chain.args[0] as Array<RemoteAnimationTarget>
+                        val targets = chain.args.firstOrNull() as? Array<RemoteAnimationTarget>
+                            ?: return@runCatching false
                         val invalidate = Runnable {
                             runCatching { setState.invoke(callback.get(handler), invalidated) }
                                 .onFailure { context.logWarn("ジェスチャーの終了状態を設定できませんでした", it) }
                         }
                         ConcurrentCloseOpenController.tryHandleTasksAppeared(
                             handler,
-                            topTask.invoke(gestureState) as Int,
+                            topTask.invoke(gestureState) as? Int ?: return@runCatching false,
                             targets,
-                            chain.args[1] as TransitionInfo?,
+                            chain.args.getOrNull(1) as? TransitionInfo,
                             createNativeAnimator = { view, opening ->
                                 createNativeAnimator?.invoke(handler, view, opening)
                             },
@@ -412,7 +423,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                 val interceptTouch =
                     listener.getDeclaredMethod("onControllerInterceptTouchEvent", MotionEvent::class.java)
                 context.xposed.hook(interceptTouch).intercept { chain ->
-                    val event = chain.args[0] as MotionEvent
+                    val event = chain.args.firstOrNull() as? MotionEvent ?: return@intercept chain.proceed()
                     if (
                         Looper.myLooper() == Looper.getMainLooper() &&
                             event.actionMasked == MotionEvent.ACTION_DOWN &&
@@ -447,7 +458,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
 
         context.xposed.hook(motion).intercept { chain ->
             val proxy = chain.thisObject ?: return@intercept chain.proceed()
-            val event = chain.args[0] as MotionEvent
+            val event = chain.args.firstOrNull() as? MotionEvent ?: return@intercept chain.proceed()
             if (Looper.myLooper() != main.looper || event.actionMasked != MotionEvent.ACTION_DOWN ||
                 event.action != MotionEvent.ACTION_DOWN)
                 return@intercept chain.proceed()
@@ -470,8 +481,8 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                     return@runCatching null
                 }
                 context.logInfo("CONCURRENT_TOUCH_DOWN_ICON_HIT rect=$rect raw=$raw")
-                ConcurrentCloseOpenController.noteClosingIconTouchDown()
                 onTouchDown.set(proxy, null)
+                ConcurrentCloseOpenController.noteClosingIconTouchDown()
                 callback
             }.onFailure { context.logWarn("閉じアニメーション中の押下を判定できませんでした", it) }
                 .getOrNull() ?: return@intercept chain.proceed()
@@ -498,7 +509,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         return { handler ->
             val forget = Runnable {
                 runCatching {
-                    val proxy = inputProxy.get(handler)
+                    val proxy = inputProxy.get(handler) ?: return@Runnable
                     if (proxyToHandler[proxy]?.get() === handler) proxyToHandler.remove(proxy)
                 }.onFailure { context.logWarn("ホームへ閉じる入力先を解除できませんでした", it) }
             }

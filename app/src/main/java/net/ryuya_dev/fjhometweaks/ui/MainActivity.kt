@@ -2,6 +2,7 @@ package net.ryuya_dev.fjhometweaks.ui
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -55,7 +56,16 @@ class MainActivity : AppCompatActivity() {
 
     private var isBindingUi = false
 
+    private var staleTargets = emptySet<Pair<Int, Long>>()
     private val serviceListener = VectorServiceHolder.Listener { renderServiceState(it) }
+    private val guardListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == GuardStatusStore.KEY_UPDATED_AT) {
+            val prefs = runCatching {
+                VectorServiceHolder.getService()?.getRemotePreferences(TweaksConfig.PREFS_GROUP)
+            }.getOrNull()
+            renderCrashGuardCard(prefs)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -86,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.btn_refresh_status).setOnClickListener {
             val service = VectorServiceHolder.getService()
-            VectorServiceHolder.triggerAutoHotReloadIfStale(service)
+            VectorServiceHolder.triggerAutoHotReloadIfStale(service, force = true)
             renderServiceState(service)
         }
         resetGuardButton.setOnClickListener { resetCrashGuard() }
@@ -102,11 +112,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        GuardStatusStore.preferences(this).registerOnSharedPreferenceChangeListener(guardListener)
         VectorServiceHolder.addListener(serviceListener)
     }
 
     override fun onStop() {
+        GuardStatusStore.preferences(this).unregisterOnSharedPreferenceChangeListener(guardListener)
         VectorServiceHolder.removeListener(serviceListener)
+        staleTargets = emptySet()
         super.onStop()
     }
 
@@ -114,16 +127,25 @@ class MainActivity : AppCompatActivity() {
     private fun applyEdgeToEdgeInsets() {
         val scrollView = findViewById<View>(R.id.scroll_content)
         val appBar = findViewById<View>(R.id.app_bar)
-        val baseBottomPadding = scrollView.paddingBottom
+        fun View.basePadding() = Rect(paddingLeft, paddingTop, paddingRight, paddingBottom)
+        val baseScroll = scrollView.basePadding()
+        val baseBar = appBar.basePadding()
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
-            val systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
-            appBar.setPadding(systemBars.left, systemBars.top, systemBars.right, 0)
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            appBar.setPadding(
+                baseBar.left + insets.left,
+                baseBar.top + insets.top,
+                baseBar.right + insets.right,
+                baseBar.bottom,
+            )
             scrollView.setPadding(
-                systemBars.left,
-                scrollView.paddingTop,
-                systemBars.right,
-                baseBottomPadding + systemBars.bottom,
+                baseScroll.left + insets.left,
+                baseScroll.top,
+                baseScroll.right + insets.right,
+                baseScroll.bottom + insets.bottom,
             )
             windowInsets
         }
@@ -179,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         var remotePrefs: SharedPreferences? = null
 
         if (service == null) {
+            staleTargets = emptySet()
             applyCardColors(
                 statusCard,
                 com.google.android.material.R.attr.colorErrorContainer,
@@ -207,9 +230,8 @@ class MainActivity : AppCompatActivity() {
                     service.frameworkVersion,
                 )
 
-            val inScope =
-                runCatching { service.scope.containsAll(TweaksConfig.requiredScopePackages) }
-                    .getOrDefault(false)
+            val scope = runCatching { service.scope }.getOrNull().orEmpty()
+            val inScope = scope.containsAll(TweaksConfig.requiredScopePackages)
             statusDetailView.text =
                 getString(
                     if (inScope) R.string.status_connected_in_scope
@@ -217,22 +239,37 @@ class MainActivity : AppCompatActivity() {
                     service.apiVersion,
                 )
 
-            val targets =
-                runCatching { service.runningTargets.associateBy { it.processName } }.getOrNull()
+            val targets = runCatching { service.runningTargets }.getOrNull()
             targetStatusView.text =
                 if (targets == null) {
                     getString(R.string.target_status_unknown)
                 } else {
-                    val wallpaper = targets[TweaksConfig.MPW_PACKAGE] ?: targets.entries
-                        .firstOrNull { it.key.startsWith(TweaksConfig.MPW_PACKAGE + ":") }?.value
+                    fun representative(packageName: String) = targets
+                        .filter { it.processName.substringBefore(':') == packageName }
+                        .maxByOrNull {
+                            when (it.state) {
+                                HookedTarget.State.UP_TO_DATE -> 3
+                                HookedTarget.State.RELOADING -> 2
+                                HookedTarget.State.STALE -> 1
+                                else -> 0
+                            }
+                        }
+                    val wallpaper = representative(TweaksConfig.MPW_PACKAGE)
                     listOfNotNull(
-                        formatTargetStatus("FjHome", targets[TweaksConfig.TARGET_PACKAGE]),
-                        formatTargetStatus("SystemUI", targets[TweaksConfig.SYSTEMUI_PACKAGE]),
-                        wallpaper?.let { formatTargetStatus("MultiplePictureWallpaper", it) },
+                        formatTargetStatus("FjHome", representative(TweaksConfig.TARGET_PACKAGE)),
+                        formatTargetStatus("SystemUI", representative(TweaksConfig.SYSTEMUI_PACKAGE)),
+                        if (wallpaper != null || TweaksConfig.MPW_PACKAGE in scope)
+                            formatTargetStatus("MultiplePictureWallpaper", wallpaper)
+                        else null,
                     ).joinToString("\n")
                 }
-            if (targets?.values?.any { it.state == HookedTarget.State.STALE } == true) {
-                VectorServiceHolder.triggerAutoHotReloadIfStale(service)
+            if (targets != null) {
+                // 代表に選ばれなかった旧プロセスも拾い、失敗通知での再描画からは再送しない。
+                val stale = targets.filter { it.state == HookedTarget.State.STALE }
+                    .mapTo(mutableSetOf()) { it.pid to it.loadedVersionCode }
+                val newlyStale = stale.any { it !in staleTargets }
+                staleTargets = stale
+                if (newlyStale) VectorServiceHolder.triggerAutoHotReloadIfStale(service)
             }
 
             remotePrefs =
@@ -261,6 +298,7 @@ class MainActivity : AppCompatActivity() {
                 .getOrDefault(0L)
 
         val snapshot = GuardStatusStore.readSnapshot(this)
+        val hasCurrentReport = snapshot.hasReport && snapshot.moduleVersion == BuildConfig.VERSION_CODE
         val activeBlocked =
             snapshot.isActiveBlocked(BuildConfig.VERSION_CODE, currentResetEpoch)
 
@@ -290,7 +328,7 @@ class MainActivity : AppCompatActivity() {
             )
             guardTitleView.setText(R.string.guard_healthy_title)
             guardDetailView.text =
-                if (snapshot.hasReport && snapshot.moduleVersion == BuildConfig.VERSION_CODE) {
+                if (hasCurrentReport) {
                     getString(
                         R.string.guard_healthy_detail_reported,
                         snapshot.strikes,
@@ -299,11 +337,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     getString(R.string.guard_healthy_detail_standby, CrashGuard.MAX_STRIKES)
                 }
-            dexStatusView.text = formatResolverSource(snapshot.resolverSource)
-            val showReset =
-                snapshot.hasReport &&
-                    snapshot.moduleVersion == BuildConfig.VERSION_CODE &&
-                    snapshot.strikes > 0
+            dexStatusView.text = formatResolverSource(if (hasCurrentReport) snapshot.resolverSource else "")
+            val showReset = hasCurrentReport && snapshot.strikes > 0
             resetGuardButton.visibility = if (showReset) View.VISIBLE else View.GONE
             resetGuardButton.isEnabled = remotePrefs != null
         }
@@ -323,11 +358,11 @@ class MainActivity : AppCompatActivity() {
         val service = VectorServiceHolder.getService() ?: return
         runCatching {
                 val remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP)
-                remotePrefs
-                    .edit()
-                    .putLong(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH, System.currentTimeMillis())
-                    .apply()
-                GuardStatusStore.clearAll(this)
+                val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
+                val currentResetEpoch = remotePrefs.getLong(key, 0L)
+                val nextEpoch = maxOf(System.currentTimeMillis(), Math.addExact(currentResetEpoch, 1L))
+                check(remotePrefs.edit().putLong(key, nextEpoch).commit())
+                check(GuardStatusStore.clearAll(this))
                 renderCrashGuardCard(remotePrefs)
                 Snackbar.make(rootContainer, R.string.snackbar_guard_reset, Snackbar.LENGTH_LONG)
                     .show()
@@ -335,6 +370,7 @@ class MainActivity : AppCompatActivity() {
             .onFailure {
                 Snackbar.make(rootContainer, R.string.error_save_failed, Snackbar.LENGTH_LONG)
                     .show()
+                renderServiceState(VectorServiceHolder.getService())
             }
     }
 
@@ -372,9 +408,16 @@ class MainActivity : AppCompatActivity() {
                 toggle.isChecked =
                     if (editable) remotePrefs.getBoolean(key, defaultEnabled) else defaultEnabled
             }
+            updateParallelSwitch(editable)
         } finally {
             isBindingUi = false
         }
+    }
+
+    private fun updateParallelSwitch(editable: Boolean) {
+        val restore = tweakSwitches[TweaksConfig.KEY_RESTORE_OPEN_ANIMATION]
+        tweakSwitches[TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION]?.isEnabled =
+            editable && restore?.isChecked == true
     }
 
     /** トグル変更を RemotePreferences へ保存し、結果を通知する。 */
@@ -386,7 +429,8 @@ class MainActivity : AppCompatActivity() {
         }
         runCatching {
                 val remotePrefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP)
-                remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).apply()
+                check(remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).commit())
+                updateParallelSwitch(editable = true)
                 val messageResId =
                     if (descriptor.liveApply) R.string.snackbar_applied_live
                     else R.string.snackbar_applied_restart_needed
@@ -395,7 +439,7 @@ class MainActivity : AppCompatActivity() {
             .onFailure {
                 Snackbar.make(rootContainer, R.string.error_save_failed, Snackbar.LENGTH_LONG)
                     .show()
-                renderServiceState(service)
+                renderServiceState(VectorServiceHolder.getService())
             }
     }
 

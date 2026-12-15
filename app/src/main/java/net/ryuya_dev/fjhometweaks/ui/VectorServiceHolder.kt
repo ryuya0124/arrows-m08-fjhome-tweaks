@@ -73,7 +73,11 @@ object VectorServiceHolder {
      * `module.prop` の `autoHotReload=true` による Vector デーモン側の自動実行に加えて、
      * 更新直後やサービス再接続時にも取りこぼしなく無停止更新を補完する。
      */
-    fun triggerAutoHotReloadIfStale(service: XposedService? = currentService) {
+    fun triggerAutoHotReloadIfStale(
+        service: XposedService? = currentService,
+        force: Boolean = false,
+    ) {
+        if (force) attemptedAutoReloadKeys.clear()
         val activeService = service ?: return
         val targets = runCatching { activeService.runningTargets }.getOrNull() ?: return
         for (target in targets) {
@@ -96,11 +100,16 @@ object VectorServiceHolder {
                         )
                         if (status == HotReloadResult.Status.SUCCEEDED) {
                             mainHandler.postDelayed({ notifyListeners(currentService) }, 500L)
+                        } else {
+                            attemptedAutoReloadKeys.remove(attemptKey)
+                            notifyListeners(currentService)
                         }
                     }
                 }
                 .onFailure { error ->
+                    attemptedAutoReloadKeys.remove(attemptKey)
                     Log.w(TweaksConfig.LOG_TAG, "AUTO_HOT_RELOAD_REQUEST_FAILED", error)
+                    notifyListeners(currentService)
                 }
         }
     }
