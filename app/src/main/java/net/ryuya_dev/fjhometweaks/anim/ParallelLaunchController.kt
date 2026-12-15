@@ -1,6 +1,5 @@
 package net.ryuya_dev.fjhometweaks.anim
 
-import android.content.Intent
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Bundle
@@ -58,32 +57,6 @@ internal object ParallelLaunchController {
     private var claimedDownTime = -1L
     private var claimedDevice = -1
 
-    private val cornerMethod =
-        runCatching {
-                SurfaceControl.Transaction::class
-                    .java
-                    .getMethod(
-                        "setCornerRadius",
-                        SurfaceControl::class.java,
-                        Float::class.javaPrimitiveType,
-                    )
-            }
-            .getOrNull()
-    private val matrixMethod =
-        runCatching {
-                val scalar = Float::class.javaPrimitiveType
-                SurfaceControl.Transaction::class
-                    .java
-                    .getMethod(
-                        "setMatrix",
-                        SurfaceControl::class.java,
-                        scalar,
-                        scalar,
-                        scalar,
-                        scalar,
-                    )
-            }
-            .getOrNull()
     private val displayMethod =
         runCatching { MotionEvent::class.java.getMethod("getDisplayId") }.getOrNull()
 
@@ -124,8 +97,8 @@ internal object ParallelLaunchController {
             completion.arm(scrubbing = false, commit = true)
             main.postAtFrontOfQueue {
                 val surfaces = HashSet<SurfaceControl>()
-                collect(surfaces, apps)
-                collect(surfaces, wallpapers)
+                collectLaunchSurfaces(surfaces, apps)
+                collectLaunchSurfaces(surfaces, wallpapers)
                 info?.releaseAllSurfaces()
                 val opening =
                     apps?.firstOrNull {
@@ -188,7 +161,7 @@ internal object ParallelLaunchController {
                 transitionInfo?.releaseAllSurfaces()
                 val session = active?.takeIf { it.runner === this }
                 val surfaces = session?.surfaces ?: HashSet()
-                collect(surfaces, apps)
+                collectLaunchSurfaces(surfaces, apps)
                 if (session == null) surfaces.forEach { it.release() }
                 else
                     runCatching { session.appeared(apps.orEmpty()) }
@@ -198,22 +171,6 @@ internal object ParallelLaunchController {
                         }
             }
         }
-    }
-
-    private fun collect(
-        surfaces: MutableSet<SurfaceControl>,
-        targets: Array<RemoteAnimationTarget>?,
-    ) {
-        targets?.forEach {
-            surfaces.add(it.leash)
-            it.startLeash?.let(surfaces::add)
-        }
-    }
-
-    private fun isHome(target: RemoteAnimationTarget): Boolean {
-        val task = target.taskInfo ?: return false
-        return task.baseActivity?.packageName == TweaksConfig.TARGET_PACKAGE ||
-            task.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
     }
 
     private const val EXIT_DURATION_MS = 280L
@@ -444,13 +401,13 @@ internal object ParallelLaunchController {
                 animator.scrubbing,
             )
             renderExits()
-            drawTask(opening, frame, iconCorner(p), smoothstep(0.01f, 0.14f, p), 100)
+            transaction.drawTask(opening, frame, iconCorner(p), smoothstep(0.01f, 0.14f, p), 100)
             homeScale = 1f
             home
                 ?.takeIf { it.leash.isValid }
                 ?.let {
                     homeScale = lerp(1f, 0.94f, p)
-                    setScale(it.leash, homeScale)
+                    transaction.setLaunchScale(it.leash, homeScale)
                     transaction
                         .setPosition(
                             it.leash,
@@ -472,29 +429,6 @@ internal object ParallelLaunchController {
                 radius,
                 p,
             )
-
-        private fun drawTask(
-            target: RemoteAnimationTarget,
-            geometry: LaunchFrame,
-            corner: Float,
-            alpha: Float,
-            layer: Int,
-        ) {
-            val bounds = target.screenSpaceBounds
-            val rootX =
-                bounds.left - (target.localBounds?.left ?: target.position?.x ?: bounds.left)
-            val rootY = bounds.top - (target.localBounds?.top ?: target.position?.y ?: bounds.top)
-            geometry.mapToSurface(bounds, rootX, rootY)
-            val leash = target.leash
-            setScale(leash, geometry.scale)
-            transaction
-                .setPosition(leash, geometry.posX, geometry.posY)
-                .setCrop(leash, geometry.crop)
-                .setAlpha(leash, alpha)
-                .setVisibility(leash, true)
-                .setLayer(leash, layer)
-            cornerMethod?.invoke(transaction, leash, corner / geometry.scale)
-        }
 
         private fun renderExits() {
             if (exitingTasks.isEmpty()) return
@@ -519,13 +453,8 @@ internal object ParallelLaunchController {
                     lerp(from.bottom, to.bottom.toFloat(), eased),
                 )
                 val corner = lerp(exit.fromCorner, minOf(to.width(), to.height()) * 0.5f, eased)
-                drawTask(exit.target, exitFrame, corner, 1f - eased, 99)
+                transaction.drawTask(exit.target, exitFrame, corner, 1f - eased, 99)
             }
-        }
-
-        private fun setScale(leash: SurfaceControl, scale: Float) {
-            if (matrixMethod != null) matrixMethod.invoke(transaction, leash, scale, 0f, 0f, scale)
-            else transaction.setScale(leash, scale, scale)
         }
 
         fun finish(commit: Boolean) {
@@ -548,7 +477,7 @@ internal object ParallelLaunchController {
                         ?.leash
                         ?.takeIf { it.isValid }
                         ?.let {
-                            setScale(it, 1f)
+                            transaction.setLaunchScale(it, 1f)
                             transaction
                                 .setPosition(it, 0f, 0f)
                                 .setVisibility(it, true)

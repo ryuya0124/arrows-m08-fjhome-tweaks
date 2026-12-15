@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.fjhometweaks.BuildConfig
+import net.ryuya_dev.fjhometweaks.anim.ConcurrentCloseOpenController
 import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.dex.DexFeatureCache
@@ -109,7 +110,10 @@ class FjHomeTweaksModule : XposedModule() {
         val loader = hostClassLoader ?: return false
         reloadGeneration.incrementAndGet()
         cancelScheduledTasks()
-        if (hostPackageName == TweaksConfig.TARGET_PACKAGE) ParallelLaunchController.retire()
+        if (hostPackageName == TweaksConfig.TARGET_PACKAGE) {
+            ParallelLaunchController.retire()
+            ConcurrentCloseOpenController.retire()
+        }
 
         param.setSavedInstanceState(
             arrayListOf<Any?>(

@@ -1,19 +1,29 @@
 package net.ryuya_dev.fjhometweaks.hook
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.appwidget.AppWidgetHostView
 import android.content.Context
+import android.content.Intent
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.view.InputEvent
 import android.view.MotionEvent
+import android.view.RemoteAnimationTarget
 import android.view.View
 import android.view.ViewGroup
 import android.window.RemoteTransition
+import android.window.TransitionInfo
 import io.github.libxposed.api.XposedInterface.Invoker
+import java.lang.ref.WeakReference
+import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.WeakHashMap
+import net.ryuya_dev.fjhometweaks.anim.ConcurrentCloseOpenController
 import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import org.luckypray.dexkit.DexKitBridge
@@ -22,6 +32,7 @@ import org.luckypray.dexkit.wrap.DexMethod
 class ParallelLaunchFeatureHook : FjHomeFeatureHook {
     override val featureId = TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION
     private val launchView = ThreadLocal<View>()
+    private val bypassResumedForConcurrentLaunch = ThreadLocal<Boolean>()
 
     override fun scanDexBindings(bridge: DexKitBridge): Map<String, String>? =
         bridge
@@ -85,10 +96,34 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                         .getDeclaredMethod("hasBeenResumed")
                 check(resumed.returnType == Boolean::class.javaPrimitiveType)
                 context.xposed.hook(resumed).intercept { chain ->
-                    if (ParallelLaunchController.isSwitchingLaunch()) true else chain.proceed()
+                    if (ParallelLaunchController.isSwitchingLaunch() || bypassResumedForConcurrentLaunch.get() == true)
+                        true
+                    else chain.proceed()
                 }
             }
             .onFailure { context.logWarn("割り込み起動用の再開状態フックを設定できませんでした", it) }
+
+        runCatching {
+                val startActivity = loader.loadClass("com.android.launcher3.Launcher").getDeclaredMethod(
+                    "startActivitySafely",
+                    View::class.java,
+                    Intent::class.java,
+                    loader.loadClass("com.android.launcher3.model.data.ItemInfo"),
+                )
+                context.xposed.hook(startActivity).intercept { chain ->
+                    if (!ConcurrentCloseOpenController.shouldBypassResumedCheck() || !parallelAnimationEnabled(context))
+                        return@intercept chain.proceed()
+                    val previous = bypassResumedForConcurrentLaunch.get()
+                    bypassResumedForConcurrentLaunch.set(true)
+                    try {
+                        chain.proceed()
+                    } finally {
+                        if (previous == null) bypassResumedForConcurrentLaunch.remove()
+                        else bypassResumedForConcurrentLaunch.set(previous)
+                    }
+                }
+            }
+            .onFailure { context.logWarn("同時起動時の起動保留を回避するフックを設定できませんでした", it) }
 
         fun findIconAt(rootView: View, rawX: Float, rawY: Float): Pair<View, Rect>? {
             if (
@@ -173,6 +208,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                         ) {
                             val rect = iconRect(view, bubble, boundsMethod, iconMethod)
                             if (!rect.isEmpty) {
+                                ConcurrentCloseOpenController.recordPendingLaunch(view, rect)
                                 if (ParallelLaunchController.hasActiveSession()) {
                                     ParallelLaunchController.recordPendingLaunch(view, rect)
                                     context.logInfo(
@@ -203,6 +239,8 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         }
         runCatching { installCloseSpringHook(context) }
             .onFailure { context.logWarn("ホームへ閉じるバネのフックを設定できませんでした", it) }
+        runCatching { installConcurrentCloseOpenHooks(context, ::findIconAt) }
+            .onFailure { context.logWarn("ホームへ閉じる途中の同時起動フックを設定できませんでした", it) }
         context.logInfo("FjHome の並列起動とジェスチャーフックを有効化しました")
         return true
     }
@@ -217,6 +255,219 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                 TweaksConfig.KEY_PARALLEL_LAUNCH_ANIMATION,
                 TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION,
             )
+
+    private fun installConcurrentCloseOpenHooks(
+        context: HookContext,
+        findIconAt: (View, Float, Float) -> Pair<View, Rect>?,
+    ) {
+        val type = context.classLoader.loadClass("com.android.quickstep.AbsSwipeUpHandler")
+        fun field(name: String): Field {
+            var owner: Class<*>? = type
+            while (owner != null) {
+                try {
+                    return owner.getDeclaredField(name).apply { isAccessible = true }
+                } catch (_: NoSuchFieldException) {
+                    owner = owner.superclass
+                }
+            }
+            throw NoSuchFieldException(name)
+        }
+
+        val controller = field("mRecentsAnimationController")
+        val gesture = field("mGestureState")
+        val running = field("mRunningWindowAnim")
+        val callback = field("mStateCallback")
+        val endTarget = gesture.type.getMethod("getEndTarget")
+        val topTask = gesture.type.getMethod("getTopRunningTaskId")
+        val setState = callback.type.getMethod("setStateOnUiThread", Int::class.javaPrimitiveType)
+        val invalidated =
+            field("STATE_GESTURE_CANCELLED").getInt(null) or
+                field("STATE_HANDLER_INVALIDATED").getInt(null)
+
+        val appeared =
+            type.getMethod(
+                "onTasksAppeared",
+                Array<RemoteAnimationTarget>::class.java,
+                TransitionInfo::class.java,
+            )
+        val finishHome =
+            type.getDeclaredMethod("finishCurrentTransitionToHome").apply { isAccessible = true }
+        val finishApp =
+            type
+                .getDeclaredMethod("finishRecentsAnimationOnTasksAppeared", Runnable::class.java)
+                .apply { isAccessible = true }
+        val canceled = type.getMethod("onRecentsAnimationCanceled", HashMap::class.java)
+        val finished = type.getMethod("onRecentsAnimationFinished", controller.type)
+
+        var forgetInputProxy: ((Any) -> Unit)? = null
+        // 途中までしか登録できなかった場合も、純正の終了を保留するセッションを作らない。
+        for (method in listOf(canceled, finished)) {
+            context.xposed.hook(method).intercept { chain ->
+                chain.thisObject?.let { handler ->
+                    forgetInputProxy?.invoke(handler)
+                    ConcurrentCloseOpenController.onHandlerEnded(handler)
+                }
+                chain.proceed()
+            }
+        }
+        context.xposed.hook(finishHome).intercept { chain ->
+            val handler = chain.thisObject
+            if (handler != null && ConcurrentCloseOpenController.isTracking(handler)) {
+                context.logInfo("CONCURRENT_CLOSE_OPEN_HOLD_HOME_FINISH")
+                null
+            } else chain.proceed()
+        }
+
+        context.xposed.hook(appeared).intercept { chain ->
+            val handler = chain.thisObject ?: return@intercept chain.proceed()
+            val handled =
+                runCatching {
+                        if (!parallelAnimationEnabled(context) || controller.get(handler) == null)
+                            return@runCatching false
+                        val gestureState = gesture.get(handler)
+                        if (
+                            (endTarget.invoke(gestureState) as? Enum<*>)?.name != "HOME" ||
+                                (running.get(handler) == null &&
+                                    !ConcurrentCloseOpenController.isTracking(handler))
+                        )
+                            return@runCatching false
+
+                        @Suppress("UNCHECKED_CAST")
+                        val targets = chain.args[0] as Array<RemoteAnimationTarget>
+                        val invalidate = Runnable {
+                            runCatching { setState.invoke(callback.get(handler), invalidated) }
+                                .onFailure { context.logWarn("ジェスチャーの終了状態を設定できませんでした", it) }
+                        }
+                        ConcurrentCloseOpenController.tryHandleTasksAppeared(
+                            handler,
+                            topTask.invoke(gestureState) as Int,
+                            targets,
+                            chain.args[1] as TransitionInfo?,
+                        ) {
+                            runCatching { finishApp.invoke(handler, invalidate) }
+                                .onFailure { context.logWarn("純正のアプリ切り替え終了処理に失敗しました", it) }
+                        }
+                    }
+                    .onFailure { context.logWarn("同時起動を判定できないため純正処理へ戻します", it) }
+                    .getOrDefault(false)
+            if (handled) null
+            else {
+                ConcurrentCloseOpenController.onHandlerEnded(handler)
+                chain.proceed()
+            }
+        }
+
+        runCatching {
+                forgetInputProxy = installClosingIconTouchHook(
+                    context,
+                    type.getDeclaredMethod("onCalculateEndTarget"),
+                    field("mInputConsumerProxy"),
+                    field("mContainer"),
+                    isHome = { (endTarget.invoke(gesture.get(it)) as? Enum<*>)?.name == "HOME" },
+                    isClosing = { controller.get(it) != null && running.get(it) != null },
+                    findIconAt = findIconAt,
+                )
+            }
+            .onFailure { context.logWarn("ホームへ閉じる途中のアイコン押下フックを設定できませんでした", it) }
+
+        runCatching {
+                val listener = context.classLoader.loadClass("com.android.launcher3.views.ListenerView")
+                val interceptTouch =
+                    listener.getDeclaredMethod("onControllerInterceptTouchEvent", MotionEvent::class.java)
+                context.xposed.hook(interceptTouch).intercept { chain ->
+                    val event = chain.args[0] as MotionEvent
+                    if (
+                        Looper.myLooper() == Looper.getMainLooper() &&
+                            event.actionMasked == MotionEvent.ACTION_DOWN &&
+                            event.action == MotionEvent.ACTION_DOWN &&
+                            parallelAnimationEnabled(context) &&
+                            ConcurrentCloseOpenController.shouldBypassResumedCheck()
+                    ) {
+                        // 閉じるバネを最後まで再生し、押下は下のアイコンへ渡す。
+                        context.logInfo("CONCURRENT_LISTENER_VIEW_SUPPRESSED")
+                        false
+                    } else chain.proceed()
+                }
+            }
+            .onFailure { context.logWarn("閉じアニメーション中の ListenerView フックを設定できませんでした", it) }
+    }
+
+    private fun installClosingIconTouchHook(
+        context: HookContext,
+        calculateEndTarget: Method,
+        inputProxy: Field,
+        containerField: Field,
+        isHome: (Any) -> Boolean,
+        isClosing: (Any) -> Boolean,
+        findIconAt: (View, Float, Float) -> Pair<View, Rect>?,
+    ): (Any) -> Unit {
+        val proxyType = inputProxy.type
+        val motion = proxyType.getDeclaredMethod("onInputConsumerMotionEvent", MotionEvent::class.java)
+        val consumer = proxyType.getDeclaredField("mInputConsumer").apply { isAccessible = true }
+        val onTouchDown = proxyType.getDeclaredField("mOnTouchDownCallback").apply { isAccessible = true }
+        val proxyToHandler = WeakHashMap<Any, WeakReference<Any>>()
+        val main = Handler(Looper.getMainLooper())
+
+        context.xposed.hook(motion).intercept { chain ->
+            val proxy = chain.thisObject ?: return@intercept chain.proceed()
+            val event = chain.args[0] as MotionEvent
+            if (Looper.myLooper() != main.looper || event.actionMasked != MotionEvent.ACTION_DOWN ||
+                event.action != MotionEvent.ACTION_DOWN)
+                return@intercept chain.proceed()
+            val savedCallback = runCatching {
+                val handler = proxyToHandler[proxy]?.get() ?: return@runCatching null
+                if (!parallelAnimationEnabled(context) || consumer.get(proxy) != null ||
+                    !isClosing(handler) || !isHome(handler))
+                    return@runCatching null
+                val callback = onTouchDown.get(proxy) ?: return@runCatching null
+                val container = containerField.get(handler) ?: return@runCatching null
+                val root = try {
+                    container.javaClass.getMethod("getRootView").invoke(container) as? View
+                } catch (_: NoSuchMethodException) {
+                    null
+                } ?: (container as? Activity)?.window?.decorView
+                val rect = root?.let { findIconAt(it, event.rawX, event.rawY)?.second }
+                val raw = "(${event.rawX.toInt()},${event.rawY.toInt()})"
+                if (rect == null) {
+                    context.logInfo("CONCURRENT_TOUCH_DOWN_MISS raw=$raw")
+                    return@runCatching null
+                }
+                context.logInfo("CONCURRENT_TOUCH_DOWN_ICON_HIT rect=$rect raw=$raw")
+                ConcurrentCloseOpenController.noteClosingIconTouchDown()
+                onTouchDown.set(proxy, null)
+                callback
+            }.onFailure { context.logWarn("閉じアニメーション中の押下を判定できませんでした", it) }
+                .getOrNull() ?: return@intercept chain.proceed()
+
+            // 入力先の初期化に失敗したときは、次の押下で純正の処理を再試行できるようにする。
+            var completed = false
+            try {
+                chain.proceed().also { completed = true }
+            } finally {
+                runCatching {
+                    if (!completed || consumer.get(proxy) == null) onTouchDown.set(proxy, savedCallback)
+                }.onFailure { context.logWarn("押下時のコールバックを復元できませんでした", it) }
+            }
+        }
+        context.xposed.hook(calculateEndTarget).intercept { chain ->
+            val handler = chain.thisObject
+            if (handler != null && Looper.myLooper() == main.looper) {
+                runCatching {
+                    if (isHome(handler)) inputProxy.get(handler)?.let { proxyToHandler[it] = WeakReference(handler) }
+                }.onFailure { context.logWarn("ホームへ閉じる入力先を登録できませんでした", it) }
+            }
+            chain.proceed()
+        }
+        return { handler ->
+            val forget = Runnable {
+                runCatching {
+                    val proxy = inputProxy.get(handler)
+                    if (proxyToHandler[proxy]?.get() === handler) proxyToHandler.remove(proxy)
+                }.onFailure { context.logWarn("ホームへ閉じる入力先を解除できませんでした", it) }
+            }
+            if (Looper.myLooper() == main.looper) forget.run() else main.postAtFrontOfQueue(forget)
+        }
+    }
 
     private fun installCloseSpringHook(context: HookContext) {
         val loader = context.classLoader
