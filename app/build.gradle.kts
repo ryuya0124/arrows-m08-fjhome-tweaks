@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.fjhometweaks"
         minSdk = 35
         targetSdk = 36
-        versionCode = 141
-        versionName = "1.6.1-pre.1"
+        versionCode = 142
+        versionName = "1.6.1-pre.2"
 
         ndk {
             // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化
@@ -48,6 +48,8 @@ android {
                 storePassword = releaseSigningProps.getProperty("storePassword")
                 keyAlias = releaseSigningProps.getProperty("keyAlias")
                 keyPassword = releaseSigningProps.getProperty("keyPassword")
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
