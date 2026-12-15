@@ -73,4 +73,6 @@ internal class CubicBezierCurve(x1: Float, y1: Float, x2: Float, y2: Float) {
 }
 
 internal val WINDOW_ALPHA_CURVE = CubicBezierCurve(0f, 1f, 0f, 1f)
-internal val ICON_FADE_CURVE = CubicBezierCurve(0f, 0.8f, 0f, 1f)
+
+// 消え始めの傾きを抑え、既定の起動時間とフェード区間で窓との合成不透明度を 0.95 以上に保つ。
+internal val ICON_FADE_CURVE = CubicBezierCurve(0.2f, 0.8f, 0.2f, 1f)

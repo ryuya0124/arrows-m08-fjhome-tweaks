@@ -10,35 +10,19 @@ import org.junit.Test
 class AnimationParamsTest {
     private val defaults = AnimationParams.DEFAULT
 
-    @Test fun defaultsMatchGalaxyProfile() {
-        assertEquals(
-            AnimationParams(
-                openDurationMs = 650,
-                openBezierX1 = 0.20f, openBezierY1 = 0.94f,
-                openBezierX2 = 0.05f, openBezierY2 = 1f,
-                openAspectCurve = 0f, openHorizontalExponent = 1f,
-                openIconFadeStart = 0.02f, openIconFadeEnd = 0.15f,
-                openWindowAlphaDurationMs = 250, openHomeScale = 0.95f,
-                closePosStiffness = 140f, closePosDamping = 0.82f,
-                closeScaleStiffness = 260f, closeScaleDamping = 0.96f,
-            ),
-            defaults,
-        )
-    }
-
-    @Test fun arrowsDefaultsMatchOriginalProfileAndNeedNoClamping() {
+    @Test fun optimizedDefaultsNeedNoClamping() {
         val expected = AnimationParams(
-            openDurationMs = 350,
-            openBezierX1 = 0.26f, openBezierY1 = 0.25f,
-            openBezierX2 = 0.19f, openBezierY2 = 1.05f,
-            openAspectCurve = 0.35f, openHorizontalExponent = 1.30f,
-            openIconFadeStart = 0.11f, openIconFadeEnd = 0.13f,
-            openWindowAlphaDurationMs = 40, openHomeScale = 0.95f,
-            closePosStiffness = 360f, closePosDamping = 0.96f,
-            closeScaleStiffness = 240f, closeScaleDamping = 0.96f,
+            openDurationMs = 420,
+            openBezierX1 = 0.22f, openBezierY1 = 0.60f,
+            openBezierX2 = 0.16f, openBezierY2 = 1f,
+            openAspectCurve = 0f, openHorizontalExponent = 1f,
+            openIconFadeStart = 0.04f, openIconFadeEnd = 0.18f,
+            openWindowAlphaDurationMs = 140, openHomeScale = 0.95f,
+            closePosStiffness = 320f, closePosDamping = 0.92f,
+            closeScaleStiffness = 360f, closeScaleDamping = 0.95f,
         )
-        assertEquals(expected, AnimationParams.ARROWS_DEFAULT)
-        assertEquals(expected, AnimationParams.ARROWS_DEFAULT.sanitized())
+        assertEquals(expected, defaults)
+        assertEquals(expected, defaults.sanitized())
     }
 
     @Test fun everyFieldClampsAndRejectsNonFiniteValues() {
@@ -104,8 +88,6 @@ class AnimationParamsTest {
         assertTrue(values[Field.DURATION.key] is Int)
         assertTrue(values[Field.SCALE_STIFFNESS.key] is Float)
         assertEquals(params, AnimationParams.fromPreferences(prefs))
-        AnimationParams.ARROWS_DEFAULT.writeTo(editor)
-        assertEquals(AnimationParams.ARROWS_DEFAULT, AnimationParams.fromPreferences(prefs))
         assertEquals(true, values["unrelated"])
         AnimationParams.clearFrom(editor)
         assertEquals(original, values)

@@ -41,19 +41,21 @@ class LaunchFrameTest {
     }
 
     @Test
-    fun defaultGeometryIsLinearAndPreviousArcIsSelectable() {
-        val old = AnimationParams(openAspectCurve = 0.35f, openHorizontalExponent = 1.30f)
-        assertEquals(0.4125f, aspectProgress(0.5f, old.openAspectCurve), 0.000001f)
-        assertEquals(0.593874f, horizontalProgress(0.5f, old.openHorizontalExponent), 0.000001f)
+    fun defaultGeometryIsLinearAndCustomCurvesAreSelectable() {
+        val custom = AnimationParams(openAspectCurve = 0.35f, openHorizontalExponent = 1.30f)
+        assertEquals(0.4125f, aspectProgress(0.5f, custom.openAspectCurve), 0.000001f)
+        assertEquals(0.593874f, horizontalProgress(0.5f, custom.openHorizontalExponent), 0.000001f)
         assertEquals(0.9f, homeScaleFor(0.5f, 0.8f), 0.000001f)
-        assertEquals(0f, horizontalProgress(0f), 0f)
-        assertEquals(1f, horizontalProgress(1f), 0f)
+        for (endpoint in listOf(0f, 1f)) {
+            assertEquals(endpoint, aspectProgress(endpoint), 0f)
+            assertEquals(endpoint, horizontalProgress(endpoint), 0f)
+        }
         var previous = 0f
         for (index in 1..99) {
             val p = index / 100f
             assertEquals(p, aspectProgress(p), 0f)
             assertEquals(p, horizontalProgress(p), 0f)
-            val x = horizontalProgress(p, old.openHorizontalExponent)
+            val x = horizontalProgress(p, custom.openHorizontalExponent)
             assertTrue(x > p && x > previous && x < 1f)
             previous = x
         }
@@ -86,21 +88,33 @@ class LaunchFrameTest {
     @Test
     fun iconAndWindowFollowLinearTime() {
         assertEquals(0f, openingAlpha(0f), 0f)
-        assertEquals(0.753804f, openingAlpha(0.02f), 0.000001f)
-        assertEquals(0.875f, openingAlpha(31.25f / 650f), 0.000001f)
-        assertEquals(1f, openingAlpha(250f / 650f), 0f)
-        assertEquals(1f, overlayAlpha(0.02f), 0f)
-        assertEquals(0.2f, overlayAlpha(0.02f + 0.13f / 8f), 0.000001f)
-        assertEquals(0f, overlayAlpha(0.15f), 0f)
+        assertEquals(0.869863f, openingAlpha(0.04f), 0.000001f)
+        assertEquals(0.875f, openingAlpha(17.5f / 420f), 0.000001f)
+        assertEquals(1f, openingAlpha(140f / 420f), 0f)
+        assertEquals(1f, overlayAlpha(0.04f), 0f)
+        assertEquals(0.2f, overlayAlpha(0.04f + 0.14f * 0.275f), 0.000001f)
+        assertEquals(0f, overlayAlpha(0.18f), 0f)
         val custom = AnimationParams(openDurationMs = 800, openWindowAlphaDurationMs = 400,
             openIconFadeStart = 0.25f, openIconFadeEnd = 0.5f)
         assertEquals(0.875f, openingAlpha(0.0625f, custom), 0.000001f)
         assertEquals(1f, overlayAlpha(0.25f, custom), 0f)
         assertEquals(0f, overlayAlpha(0.5f, custom), 0f)
-        for (index in 1..1000) {
-            val u = index / 1000f
-            assertTrue(openingAlpha(u) >= openingAlpha((index - 1) / 1000f))
-            assertTrue(overlayAlpha(u) <= overlayAlpha((index - 1) / 1000f))
+    }
+
+    @Test
+    fun defaultCrossfadeKeepsCombinedOpacityAboveThreshold() {
+        var previousWindow = 0f
+        var previousIcon = 1f
+        for (index in 0..10000) {
+            val time = index / 10000f
+            val window = openingAlpha(time)
+            val icon = overlayAlpha(time)
+            assertTrue(window in previousWindow..1f)
+            assertTrue(icon in 0f..previousIcon)
+            val opacity = window + (1f - window) * icon
+            assertTrue("再生時間の割合 $time で合成不透明度が $opacity", opacity >= 0.95f)
+            previousWindow = window
+            previousIcon = icon
         }
     }
 

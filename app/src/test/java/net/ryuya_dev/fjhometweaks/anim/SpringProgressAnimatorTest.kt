@@ -9,6 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpringProgressAnimatorTest {
+    private val curve = CubicBezierCurve(0.22f, 0.60f, 0.16f, 1f)
+    private val durationSeconds = 0.420f
+
     private class Frames(private val hz: Int) : SpringProgressAnimator.Frames {
         private var frame = 0
         private var callback: Choreographer.FrameCallback? = null
@@ -105,11 +108,11 @@ class SpringProgressAnimatorTest {
     }
 
     @Test
-    fun galaxyMilestonesIncludeOneFrameOfLookAheadAt120Hz() {
+    fun defaultMilestonesIncludeOneFrameOfLookAheadAt120Hz() {
         for (hz in listOf(60, 120)) {
             val opening = Run(hz).apply { animator.startOpen() }.measure()
             // 連続時間の到達点から先読み分を引き、次のフレーム境界に切り上げる。
-            val expected = if (hz == 60) Times(67, 167, 383, 650) else Times(58, 167, 383, 642)
+            val expected = if (hz == 60) Times(67, 200, 333, 417) else Times(67, 192, 325, 417)
             assertEquals(expected, opening)
             for (speed in listOf(-2f, -8f)) {
                 val closing = Run(hz).apply { close(speed) }.measure()
@@ -121,49 +124,67 @@ class SpringProgressAnimatorTest {
     }
 
     @Test
+    fun defaultHomeReturnSpringsReachScaleAndPositionMilestones() {
+        val params = AnimationParams.DEFAULT
+        fun checkCrossing(stiffness: Float, damping: Float, progress: Float, timeMs: Double) {
+            val spring = SpringMotion(stiffness.toDouble(), damping.toDouble())
+            spring.reset(0f, 0f, 1f)
+            spring.sample((timeMs - 0.1) / 1000)
+            assertTrue(spring.position < progress)
+            spring.sample((timeMs + 0.1) / 1000)
+            assertTrue(spring.position >= progress)
+        }
+        checkCrossing(params.closePosStiffness, params.closePosDamping, 0.90f, 195.6)
+        checkCrossing(params.closeScaleStiffness, params.closeScaleDamping, 0.85f, 168.0)
+        checkCrossing(params.closeScaleStiffness, params.closeScaleDamping, 0.90f, 191.9)
+    }
+
+    @Test
     fun reverseInheritsBezierVelocityThenUsesInverseTime() {
-        val curve = CubicBezierCurve(0.2f, 0.94f, 0.05f, 1f)
-        val run = Run(120)
-        val animator = run.animator
-        animator.startOpen()
-        repeat(4) { run.frames.tick() }
-        val u = animator.timelineProgress
-        assertEquals(4f / 78f, u, 0.000001f)
-        val expected = SpringMotion(360.0, 0.925)
-        expected.reset(curve.sample(u), curve.slope(u) / 0.65f)
-        animator.reverseToHome()
-        assertEquals(curve.sample(u), animator.progress, 0f)
-        expected.sample(1.0 / 120.0)
-        run.frames.tick()
-        assertEquals(expected.position, animator.progress, 0.000001f)
-        assertEquals(curve.inverse(animator.progress), animator.timelineProgress, 0.000001f)
-        run.measure()
-        assertEquals(false, run.committed)
-        assertEquals(0f, animator.timelineProgress, 0f)
+        for (hz in listOf(60, 120)) {
+            val run = Run(hz)
+            val animator = run.animator
+            animator.startOpen()
+            repeat(4) { run.frames.tick() }
+            val u = animator.timelineProgress
+            assertEquals((3f / hz + 1f / 120f) / durationSeconds, u, 0.000001f)
+            val expected = SpringMotion(360.0, 0.925)
+            expected.reset(curve.sample(u), curve.slope(u) / durationSeconds)
+            animator.reverseToHome()
+            assertEquals(curve.sample(u), animator.progress, 0f)
+            expected.sample(1.0 / 120.0)
+            run.frames.tick()
+            assertEquals(expected.position, animator.progress, 0.000001f)
+            assertEquals(curve.inverse(animator.progress), animator.timelineProgress, 0.000001f)
+            run.measure()
+            assertEquals(false, run.committed)
+            assertEquals(0f, animator.timelineProgress, 0f)
+        }
     }
 
     @Test
     fun scrubRetracesTheSameFadeInBothDirections() {
-        val run = Run(120)
-        val curve = CubicBezierCurve(0.2f, 0.94f, 0.05f, 1f)
-        with(run.animator) {
-            startOpen()
-            repeat(5) { run.frames.tick() }
-            val startTime = timelineProgress
-            val startPosition = progress
-            beginScrub()
-            assertEquals(startTime, timelineProgress, 0.000001f)
-            for (u in listOf(0.08f, 0.15f, 0.02f, 0.08f)) {
-                updateScrub(curve.sample(u), 0f, 0f)
-                assertEquals(u, timelineProgress, 0.000001f)
-                assertEquals(openingAlpha(u), openingAlpha(timelineProgress), 0.000001f)
-                assertEquals(overlayAlpha(u), overlayAlpha(timelineProgress), 0.000001f)
+        for (hz in listOf(60, 120)) {
+            val run = Run(hz)
+            with(run.animator) {
+                startOpen()
+                repeat(5) { run.frames.tick() }
+                val startTime = timelineProgress
+                val startPosition = progress
+                beginScrub()
+                assertEquals(startTime, timelineProgress, 0.000001f)
+                for (u in listOf(0.08f, 0.18f, 0.04f, 0.08f)) {
+                    updateScrub(curve.sample(u), 0f, 0f)
+                    assertEquals(u, timelineProgress, 0.000001f)
+                    assertEquals(openingAlpha(u), openingAlpha(timelineProgress), 0.000001f)
+                    assertEquals(overlayAlpha(u), overlayAlpha(timelineProgress), 0.000001f)
+                }
+                updateScrub(startPosition, 0f, 0f)
+                assertEquals(startTime, timelineProgress, 0.000001f)
+                endScrub(-2f, -800f)
+                run.measure()
+                assertEquals(0f, timelineProgress, 0f)
             }
-            updateScrub(startPosition, 0f, 0f)
-            assertEquals(startTime, timelineProgress, 0.000001f)
-            endScrub(-2f, -800f)
-            run.measure()
-            assertEquals(0f, timelineProgress, 0f)
         }
     }
 
@@ -171,11 +192,12 @@ class SpringProgressAnimatorTest {
     fun overshootDoesNotEndTimedPlaybackEarly() {
         val run = Run(120, AnimationParams(openBezierY1 = 1.5f, openBezierY2 = 1.5f))
         run.animator.startOpen()
-        repeat(39) { run.frames.tick() }
+        repeat(25) { run.frames.tick() }
         assertTrue(run.animator.progress > 1f)
-        assertEquals(0.5f, run.animator.timelineProgress, 0.000001f)
+        assertEquals(25f / 120f / durationSeconds, run.animator.timelineProgress, 0.000001f)
+        run.frames.tick(24)
         assertEquals(null, run.committed)
-        run.frames.tick(38)
+        run.frames.tick()
         assertEquals(1f, run.animator.progress, 0f)
         assertEquals(true, run.committed)
     }
@@ -219,16 +241,22 @@ class SpringProgressAnimatorTest {
 
     @Test
     fun resumeOpenSettlesFromPartialClose() {
-        val run = Run(60)
-        run.close(-8f)
-        repeat(5) { run.frames.tick() }
-        val partial = run.animator.progress
-        assertTrue(partial > 0f && partial < 0.75f)
-        run.animator.resumeOpen()
-        assertEquals(partial, run.animator.progress, 0f)
-        run.measure()
-        assertEquals(true, run.committed)
-        assertEquals(1f, run.animator.progress, 0f)
+        for (hz in listOf(60, 120)) {
+            val run = Run(hz)
+            run.close(-8f)
+            repeat(5) { run.frames.tick() }
+            val partial = run.animator.progress
+            assertTrue(partial > 0f && partial < 0.75f)
+            run.animator.resumeOpen()
+            assertEquals(partial, run.animator.progress, 0f)
+            assertEquals(curve.inverse(partial), run.animator.timelineProgress, 0.000001f)
+            run.frames.tick()
+            assertEquals(curve.inverse(run.animator.progress), run.animator.timelineProgress, 0.000001f)
+            run.measure()
+            assertEquals(true, run.committed)
+            assertEquals(1f, run.animator.progress, 0f)
+            assertEquals(1f, run.animator.timelineProgress, 0f)
+        }
     }
 
     @Test
@@ -240,9 +268,9 @@ class SpringProgressAnimatorTest {
         assertEquals(listOf(0f), samples)
         frames.tick()
         assertEquals(1_000_000_000L, animator.lastFrameTimeNanos)
-        assertEquals(1f / 78f, animator.timelineProgress, 0.000001f)
-        val curve = CubicBezierCurve(0.20f, 0.94f, 0.05f, 1f)
-        assertEquals(curve.sample(1f / 78f), samples.last(), 0.000001f)
+        val firstTime = 1f / 120f / durationSeconds
+        assertEquals(firstTime, animator.timelineProgress, 0.000001f)
+        assertEquals(curve.sample(firstTime), samples.last(), 0.000001f)
     }
 
     @Test
@@ -259,7 +287,16 @@ class SpringProgressAnimatorTest {
             // 1/6 秒はすべてのリフレッシュレートでフレーム境界になる。
             if (drop) run.frames.tick(hz / 6 - 1) else repeat(hz / 6) { run.frames.tick() }
             assertEquals(1_166_666_666L, run.animator.lastFrameTimeNanos)
-            return with(run.animator) { listOf(progress, timelineProgress, offsetX, offsetY) }
+            with(run.animator) {
+                if (scrub) {
+                    assertEquals(curve.inverse(progress), timelineProgress, 0.000001f)
+                } else {
+                    val time = (1f / 6f + 1f / 120f) / durationSeconds
+                    assertEquals(time, timelineProgress, 0.000001f)
+                    assertEquals(curve.sample(time), progress, 0.000001f)
+                }
+                return listOf(progress, timelineProgress, offsetX, offsetY)
+            }
         }
         for (scrub in listOf(false, true)) {
             val expected = sample(60, false, scrub)

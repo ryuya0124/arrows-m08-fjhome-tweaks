@@ -55,36 +55,13 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
 
-            <LinearLayout
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/reset_animation"
+                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/reset_animation"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:enabled="false"
-                    android:paddingHorizontal="8dp"
-                    android:singleLine="false"
-                    android:text="@string/animation_reset" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/reset_animation_arrows"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:enabled="false"
-                    android:paddingHorizontal="8dp"
-                    android:singleLine="false"
-                    android:text="@string/animation_reset_arrows" />
-
-            </LinearLayout>
+                android:enabled="false"
+                android:text="@string/animation_reset" />
 
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>

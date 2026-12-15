@@ -10,15 +10,17 @@ class CubicBezierCurveTest {
         CubicBezierCurve(openBezierX1, openBezierY1, openBezierX2, openBezierY2)
     }
 
-    @Test fun galaxyMilestonesMatchFirmwareReport() {
-        for ((position, ms) in listOf(0.5f to 62.63f, 0.9f to 173.79f, 0.99f to 385.66f)) {
-            assertEquals(ms, curve.inverse(position) * 650f, 0.01f)
-            assertEquals(position, curve.sample(ms / 650f), 0.0001f)
+    @Test fun defaultCurveReachesExpectedPositionsWithinTheLaunchDuration() {
+        val duration = AnimationParams.DEFAULT.openDurationMs.toFloat()
+        val milestones = listOf(0.1f to 14.66f, 0.5f to 67.62f, 0.9f to 193.18f, 0.99f to 331.84f)
+        for ((position, ms) in milestones) {
+            assertEquals(ms, curve.inverse(position) * duration, 0.01f)
+            assertEquals(position, curve.sample(ms / duration), 0.0001f)
         }
     }
 
     @Test fun roundTripsTimeAndComputesTheInstantaneousSlope() {
-        assertEquals(4.7f, curve.slope(0f), 0.00001f)
+        assertEquals(0.60f / 0.22f, curve.slope(0f), 0.00001f)
         for (index in 0..100) {
             val u = index / 100f
             assertEquals(u, curve.inverse(curve.sample(u)), 0.0001f)

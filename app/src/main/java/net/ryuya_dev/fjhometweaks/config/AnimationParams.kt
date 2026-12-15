@@ -5,21 +5,21 @@ import kotlin.math.roundToInt
 
 /** 一回の起動またはホーム復帰中に固定する設定値。 */
 data class AnimationParams(
-    val openDurationMs: Int = 650,
-    val openBezierX1: Float = 0.20f,
-    val openBezierY1: Float = 0.94f,
-    val openBezierX2: Float = 0.05f,
+    val openDurationMs: Int = 420,
+    val openBezierX1: Float = 0.22f,
+    val openBezierY1: Float = 0.60f,
+    val openBezierX2: Float = 0.16f,
     val openBezierY2: Float = 1.00f,
     val openAspectCurve: Float = 0f,
     val openHorizontalExponent: Float = 1f,
-    val openIconFadeStart: Float = 0.02f,
-    val openIconFadeEnd: Float = 0.15f,
-    val openWindowAlphaDurationMs: Int = 250,
+    val openIconFadeStart: Float = 0.04f,
+    val openIconFadeEnd: Float = 0.18f,
+    val openWindowAlphaDurationMs: Int = 140,
     val openHomeScale: Float = 0.95f,
-    val closePosStiffness: Float = 140f,
-    val closePosDamping: Float = 0.82f,
-    val closeScaleStiffness: Float = 260f,
-    val closeScaleDamping: Float = 0.96f,
+    val closePosStiffness: Float = 320f,
+    val closePosDamping: Float = 0.92f,
+    val closeScaleStiffness: Float = 360f,
+    val closeScaleDamping: Float = 0.95f,
 ) {
     /** 保存時の型、許容範囲、画面の刻み幅を同じ定義から参照する。 */
     enum class Field(
@@ -84,25 +84,6 @@ data class AnimationParams(
 
     companion object {
         val DEFAULT = AnimationParams()
-
-        /** 従来の起動バネを三次ベジェで近似し、復帰時の横・縦の硬さを一つにまとめた値。 */
-        val ARROWS_DEFAULT = AnimationParams(
-            openDurationMs = 350,
-            openBezierX1 = 0.26f,
-            openBezierY1 = 0.25f,
-            openBezierX2 = 0.19f,
-            openBezierY2 = 1.05f,
-            openAspectCurve = 0.35f,
-            openHorizontalExponent = 1.30f,
-            openIconFadeStart = 0.11f,
-            openIconFadeEnd = 0.13f,
-            openWindowAlphaDurationMs = 40,
-            openHomeScale = 0.95f,
-            closePosStiffness = 360f,
-            closePosDamping = 0.96f,
-            closeScaleStiffness = 240f,
-            closeScaleDamping = 0.96f,
-        )
 
         const val MIN_FADE_INTERVAL = 0.01f
 
