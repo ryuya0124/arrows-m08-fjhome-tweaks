@@ -84,6 +84,26 @@ data class AnimationParams(
 
     companion object {
         val DEFAULT = AnimationParams()
+
+        /** 従来の起動バネを三次ベジェで近似し、復帰時の横・縦の硬さを一つにまとめた値。 */
+        val ARROWS_DEFAULT = AnimationParams(
+            openDurationMs = 350,
+            openBezierX1 = 0.26f,
+            openBezierY1 = 0.25f,
+            openBezierX2 = 0.19f,
+            openBezierY2 = 1.05f,
+            openAspectCurve = 0.35f,
+            openHorizontalExponent = 1.30f,
+            openIconFadeStart = 0.11f,
+            openIconFadeEnd = 0.13f,
+            openWindowAlphaDurationMs = 40,
+            openHomeScale = 0.95f,
+            closePosStiffness = 360f,
+            closePosDamping = 0.96f,
+            closeScaleStiffness = 240f,
+            closeScaleDamping = 0.96f,
+        )
+
         const val MIN_FADE_INTERVAL = 0.01f
 
         fun fromPreferences(prefs: SharedPreferences?): AnimationParams =

@@ -171,24 +171,26 @@ class MainActivity : AppCompatActivity() {
 
     /** Vector 接続状態・FjHome フック状態・クラッシュ保護状態・各トグル状態を画面へ反映する。 */
     private fun renderServiceState(service: VectorServiceHolder.Snapshot?, result: VectorDiagnostics.Result?) {
-        val unsafe = result?.state?.requiresReboot == true
+        val unsafe = result?.state?.allowsOperations == false
         val checking = result == null
         val diagnostic = findViewById<TextView>(R.id.vector_diagnostic)
-        diagnostic.text = when (result?.state) {
-            VectorSafetyState.HEALTHY -> getString(R.string.vector_healthy, result.report?.descriptor)
-            VectorSafetyState.ROOT_UNAVAILABLE -> getString(R.string.vector_root_unavailable)
+        val message = when (result?.state) {
+            VectorSafetyState.HEALTHY -> result.report?.let { getString(R.string.vector_healthy, it.descriptor) }
+            VectorSafetyState.ROOT_UNAVAILABLE, null -> null
             VectorSafetyState.CONTAMINATED -> getString(R.string.vector_contaminated)
             VectorSafetyState.RESTARTED -> getString(R.string.vector_restarted)
             VectorSafetyState.UNKNOWN -> getString(R.string.vector_unknown)
-            null -> getString(R.string.vector_checking)
         }
+        diagnostic.visibility = if (message == null) View.GONE else View.VISIBLE
+        diagnostic.text = message
         diagnostic.setBackgroundColor(if (unsafe) 0xffb00020.toInt() else android.graphics.Color.TRANSPARENT)
         diagnostic.setTextColor(if (unsafe) android.graphics.Color.WHITE else
             MaterialColors.getColor(statusCard, if (service == null)
                 com.google.android.material.R.attr.colorOnErrorContainer
             else com.google.android.material.R.attr.colorOnPrimaryContainer))
-        findViewById<View>(R.id.btn_refresh_status).isEnabled = !checking && !unsafe
-        findViewById<View>(R.id.btn_open_fjhome_info).isEnabled = !checking && !unsafe
+        val canRetry = result?.state?.requiresReboot == false
+        findViewById<View>(R.id.btn_refresh_status).isEnabled = canRetry
+        findViewById<View>(R.id.btn_open_fjhome_info).isEnabled = canRetry
         editable = result?.state?.allowsOperations == true && service?.preferences != null
         if (!checking) preferences = service?.preferences
         renderCrashGuardCard()

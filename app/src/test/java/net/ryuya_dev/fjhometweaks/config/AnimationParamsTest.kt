@@ -26,6 +26,21 @@ class AnimationParamsTest {
         )
     }
 
+    @Test fun arrowsDefaultsMatchOriginalProfileAndNeedNoClamping() {
+        val expected = AnimationParams(
+            openDurationMs = 350,
+            openBezierX1 = 0.26f, openBezierY1 = 0.25f,
+            openBezierX2 = 0.19f, openBezierY2 = 1.05f,
+            openAspectCurve = 0.35f, openHorizontalExponent = 1.30f,
+            openIconFadeStart = 0.11f, openIconFadeEnd = 0.13f,
+            openWindowAlphaDurationMs = 40, openHomeScale = 0.95f,
+            closePosStiffness = 360f, closePosDamping = 0.96f,
+            closeScaleStiffness = 240f, closeScaleDamping = 0.96f,
+        )
+        assertEquals(expected, AnimationParams.ARROWS_DEFAULT)
+        assertEquals(expected, AnimationParams.ARROWS_DEFAULT.sanitized())
+    }
+
     @Test fun everyFieldClampsAndRejectsNonFiniteValues() {
         val base = defaults.copy(openIconFadeStart = 0f)
         for (field in Field.entries) {
@@ -89,6 +104,9 @@ class AnimationParamsTest {
         assertTrue(values[Field.DURATION.key] is Int)
         assertTrue(values[Field.SCALE_STIFFNESS.key] is Float)
         assertEquals(params, AnimationParams.fromPreferences(prefs))
+        AnimationParams.ARROWS_DEFAULT.writeTo(editor)
+        assertEquals(AnimationParams.ARROWS_DEFAULT, AnimationParams.fromPreferences(prefs))
+        assertEquals(true, values["unrelated"])
         AnimationParams.clearFrom(editor)
         assertEquals(original, values)
         assertEquals(defaults, AnimationParams.fromPreferences(prefs))

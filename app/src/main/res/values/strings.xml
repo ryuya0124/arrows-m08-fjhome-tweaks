@@ -55,10 +55,9 @@
     <string name="error_open_app_info">Could not open arrows Home app info</string>
 
     <string name="footer_info_format">arrows FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\nTarget: %2$s</string>
-    <string name="vector_checking">Checking Vector dex2oat…</string>
+    <string name="vector_checking">Checking startup status…</string>
     <string name="vector_healthy">HEALTHY • Matches stock ART (FD:mount ID %1$s)</string>
     <string name="vector_contaminated">CONTAMINATED • Vector dex2oat is contaminated. Do not update APKs, compile or reload. Fully reboot the device.</string>
-    <string name="vector_root_unavailable">Root access unavailable. Direct FD inspection skipped during normal startup.</string>
     <string name="vector_restarted">RESTARTED • Framework restart detected. Reloads are blocked. Fully reboot the device.</string>
     <string name="vector_unknown">UNKNOWN • Cannot verify the Vector file descriptor. Reloads and settings changes are blocked.</string>
 
@@ -66,10 +65,12 @@
     <string name="animation_open">App launch (Open)</string>
     <string name="animation_close">Return to Home (Close springs)</string>
     <string name="animation_live">Release a slider to save. Changes apply to the next parallel launch or return to Home.</string>
-    <string name="animation_reset">Restore defaults (Galaxy One UI)</string>
-    <string name="animation_reset_message">Reset all launch and return settings? Feature switches will stay as they are.</string>
+    <string name="animation_reset">Galaxy defaults</string>
+    <string name="animation_reset_arrows">arrows defaults</string>
+    <string name="animation_reset_message">Only launch and return animation settings will change. Feature switches will stay as they are.</string>
     <string name="animation_reset_confirm">Reset</string>
-    <string name="animation_reset_done">Animation defaults restored</string>
+    <string name="animation_reset_done">Galaxy animation defaults restored</string>
+    <string name="animation_reset_arrows_done">arrows animation defaults restored</string>
     <string name="animation_ms">%1$d ms</string>
     <string name="animation_decimal">%1$.2f</string>
     <string name="open_duration">Duration</string>

@@ -20,12 +20,19 @@ import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 class AnimationSettingsActivity : AppCompatActivity() {
     private lateinit var root: View
     private lateinit var status: TextView
-    private lateinit var reset: MaterialButton
+    private lateinit var resetGalaxy: MaterialButton
+    private lateinit var resetArrows: MaterialButton
     private lateinit var preview: BezierPreviewView
     private val editor = AnimationEditor()
     private val rows = mutableMapOf<Field, Row>()
     private val listener = VectorServiceHolder.Listener(::render)
     private var editable = false
+    private var saving = false
+
+    private enum class Preset(val params: AnimationParams, val message: Int) {
+        GALAXY(AnimationParams.DEFAULT, R.string.animation_reset_done),
+        ARROWS(AnimationParams.ARROWS_DEFAULT, R.string.animation_reset_arrows_done),
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -36,15 +43,10 @@ class AnimationSettingsActivity : AppCompatActivity() {
         setSupportActionBar(findViewById<MaterialToolbar>(R.id.toolbar))
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         status = findViewById(R.id.animation_status)
-        reset = findViewById(R.id.reset_animation)
-        reset.setOnClickListener {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.animation_reset)
-                .setMessage(R.string.animation_reset_message)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.animation_reset_confirm) { _, _ -> save(resetAll = true) }
-                .show()
-        }
+        resetGalaxy = findViewById(R.id.reset_animation)
+        resetArrows = findViewById(R.id.reset_animation_arrows)
+        resetGalaxy.setOnClickListener { confirmReset(resetGalaxy, Preset.GALAXY) }
+        resetArrows.setOnClickListener { confirmReset(resetArrows, Preset.ARROWS) }
         val open = card(R.string.animation_open)
         preview = BezierPreviewView(this)
         open.addView(
@@ -69,7 +71,17 @@ class AnimationSettingsActivity : AppCompatActivity() {
         row(close, Field.POSITION_DAMPING, R.string.pos_damping, R.string.pos_damping_summary)
         row(close, Field.SCALE_STIFFNESS, R.string.scale_stiffness, R.string.scale_stiffness_summary)
         row(close, Field.SCALE_DAMPING, R.string.scale_damping, R.string.scale_damping_summary)
+        render(null, null)
         bind()
+    }
+
+    private fun confirmReset(button: MaterialButton, preset: Preset) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(button.text)
+            .setMessage(R.string.animation_reset_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.animation_reset_confirm) { _, _ -> save(preset) }
+            .show()
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -79,7 +91,6 @@ class AnimationSettingsActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        render(null, null)
         VectorServiceHolder.attach(this, listener)
     }
 
@@ -162,7 +173,9 @@ class AnimationSettingsActivity : AppCompatActivity() {
     private fun render(snapshot: VectorServiceHolder.Snapshot?, result: VectorDiagnostics.Result?) {
         val values = snapshot?.preferences
         editable = result?.state?.allowsOperations == true && values != null
-        reset.isEnabled = editable
+        resetGalaxy.isEnabled = editable
+        resetArrows.isEnabled = editable
+        saving = false
         rows.values.forEach { it.slider.isEnabled = editable }
         status.setText(when {
             result == null -> R.string.vector_checking
@@ -184,28 +197,27 @@ class AnimationSettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun save(resetAll: Boolean = false) {
+    private fun save(preset: Preset? = null) {
         val previous = editor.confirmed
-        val next = if (resetAll) AnimationParams.DEFAULT else editor.preview
-        if (!editable || (!resetAll && next == previous)) return
-        render(null, null)
+        val next = preset?.params ?: editor.preview
+        // 前の書き込みが未完了なら、元の値へ戻す操作も保存する。
+        if (!editable || (preset == null && !saving && next == previous)) return
+        saving = true
         VectorServiceHolder.edit(
             action = { prefs ->
-                val changes = if (resetAll) AnimationParams.clearFrom(prefs.edit())
+                val changes = if (preset == Preset.GALAXY) AnimationParams.clearFrom(prefs.edit())
                     else next.writeTo(prefs.edit())
                 check(changes.commit())
             },
             finishAfterDetach = true,
         ) { success ->
             // 保存直後に設定を再取得できなかった場合にも確定値を保持する。
-            if (!success || !editable) {
+            if (!editable) {
                 editor.sync(if (success) next else previous)
                 bind()
             }
-            if (!success || resetAll) {
-                val message = if (success) R.string.animation_reset_done else R.string.error_save_failed
-                Snackbar.make(root, message, Snackbar.LENGTH_SHORT).show()
-            }
+            val message = if (success) preset?.message else R.string.error_save_failed
+            if (message != null) Snackbar.make(root, message, Snackbar.LENGTH_SHORT).show()
         }
     }
 }

@@ -81,7 +81,7 @@
                         android:layout_marginTop="8dp"
                         android:padding="8dp"
                         android:accessibilityLiveRegion="assertive"
-                        android:text="@string/vector_checking"
+                        android:visibility="gone"
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         android:textStyle="bold" />
 

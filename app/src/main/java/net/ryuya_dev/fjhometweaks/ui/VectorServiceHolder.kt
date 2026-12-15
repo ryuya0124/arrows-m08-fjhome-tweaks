@@ -112,15 +112,18 @@ internal object VectorServiceHolder {
         val service = currentService
         val request = generation.incrementAndGet()
         fun active() = screen === owner && currentService === service && generation.get() == request
-        mainHandler.post { if (active()) owner.listener.render(null, null) }
+        // 連続操作では表示だけを最新の要求に絞り、各書き込みは順番に実行する。
+        fun canEdit() = action != null && currentService === service && (screen === owner || finishAfterDetach)
+        if (force) mainHandler.post { if (active()) owner.listener.render(null, null) }
         worker.execute {
-            if (!active()) return@execute
-            val before = snapshot(service)
-            val result = runCatching { VectorDiagnostics.inspect(owner.context, service) }
+            if (!active() && !canEdit()) return@execute
+            val result = runCatching { VectorDiagnostics.inspect(owner.context, service, deep = force) }
                 .getOrElse { VectorDiagnostics.Result(VectorSafetyState.UNKNOWN) }
-            // 指を離した直後に画面を閉じても、同じ接続で検査開始済みの保存だけは完了させる。
-            val canFinish = finishAfterDetach && action != null && currentService === service
-            if (!active() && !canFinish) return@execute
+            if (!active() && !canEdit()) return@execute
+            // 自動検査で得た正常レポートはホストへの引き継ぎにだけ使う。
+            val displayResult = if (!force && result.state == VectorSafetyState.HEALTHY && result.report != null)
+                result.copy(report = null) else result
+            val before = if (action == null) snapshot(service) else null
             var success = false
             if (service != null && result.state.allowsOperations) {
                 if (action != null) {
@@ -147,7 +150,7 @@ internal object VectorServiceHolder {
                                     if (status != HotReloadResult.Status.SUCCEEDED) attempts.failed(key)
                                     if (!active()) return@callback
                                     val updated = snapshot(service)
-                                    mainHandler.post { if (active()) owner.listener.render(updated, result) }
+                                    mainHandler.post { if (active()) owner.listener.render(updated, displayResult) }
                                 }
                             }
                         }.onFailure {
@@ -157,10 +160,11 @@ internal object VectorServiceHolder {
                     }
                 }
             }
-            val updated = if (success) snapshot(service) else before
+            if (!active()) return@execute
+            val updated = if (action != null) snapshot(service) else before
             mainHandler.post {
                 if (active()) {
-                    owner.listener.render(updated, result)
+                    owner.listener.render(updated, displayResult)
                     complete?.invoke(success)
                 }
             }

@@ -1,12 +1,16 @@
 package net.ryuya_dev.fjhometweaks.hook
 
+import android.content.SharedPreferences
 import android.os.Bundle
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
+import java.lang.reflect.Proxy
 import java.util.concurrent.ExecutorService
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
 import net.ryuya_dev.fjhometweaks.guard.ServerGeneration
+import net.ryuya_dev.fjhometweaks.guard.VectorBaseline
 import net.ryuya_dev.fjhometweaks.guard.VectorDaemon
 import net.ryuya_dev.fjhometweaks.guard.VectorReport
+import net.ryuya_dev.fjhometweaks.guard.VectorSafetyGate
 import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +38,30 @@ class VectorHotReloadTest {
             override fun setSavedInstanceState(state: Any?) { handedOff = state != null }
         }))
         assertTrue(handedOff)
+    }
+
+    @Test fun baselineUpdateDoesNotRepublishHealthyReportFromPreviousBoot() {
+        val server = ServerGeneration(2, 131659)
+        val module = FjHomeTweaksModule { server }
+        val previous = VectorReport(VectorSafetyState.HEALTHY,
+            VectorDaemon("12345678-1234-1234-1234-123456789abc", 100, 400),
+            server.copy(elapsed = 2000), "107:312")
+        val prefs = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) {
+            _, _, args ->
+            when (args[0]) {
+                VectorSafetyGate.KEY -> previous.encode()
+                VectorSafetyGate.BASELINE_KEY -> VectorBaseline(server, null, null).encode()
+                else -> error("予期しない設定キー")
+            }
+        } as SharedPreferences
+        fun field(name: String) = module.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        field("observedPrefs").set(module, prefs)
+        val health = field("health").get(module) as RuntimeHealthGuard
+        val listener = field("safetyListener").get(module) as SharedPreferences.OnSharedPreferenceChangeListener
+        listener.onSharedPreferenceChanged(prefs, VectorSafetyGate.BASELINE_KEY)
+        assertFalse(health.vectorBlocked)
+        listener.onSharedPreferenceChanged(prefs, VectorSafetyGate.KEY)
+        assertTrue(health.vectorBlocked)
     }
 
     @Test fun refusalDoesNotRetireOldModuleOrWorkers() {

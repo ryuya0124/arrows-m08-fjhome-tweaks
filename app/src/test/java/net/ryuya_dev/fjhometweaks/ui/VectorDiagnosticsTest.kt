@@ -1,5 +1,7 @@
 package net.ryuya_dev.fjhometweaks.ui
 
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
 import net.ryuya_dev.fjhometweaks.guard.ServerGeneration
 import net.ryuya_dev.fjhometweaks.guard.VectorBaseline
 import net.ryuya_dev.fjhometweaks.guard.VectorDaemon
@@ -19,6 +21,81 @@ class VectorDiagnosticsTest {
     private val daemon = VectorDaemon("12345678-1234-1234-1234-123456789abc", 1024, 187)
     private val clean = VectorReport(VectorSafetyState.HEALTHY, daemon, server, "102:363")
     private val dirty = clean.copy(state = VectorSafetyState.CONTAMINATED)
+    private val stamp = "ro.boottime.init:123"
+    private val baseline = VectorBaseline(server, stamp, daemon.boot)
+
+    @Test fun normalStartupSkipsProbeAndNeverReturnsAnOldHealthyReport() {
+        val healthy = VectorDiagnostics.Result(VectorSafetyState.HEALTHY)
+        assertEquals(healthy, VectorDiagnostics.quickResult(emptyList(), stamp, server))
+        val saved = listOf(Record(clean, baseline))
+        assertEquals(healthy, VectorDiagnostics.quickResult(saved, stamp, server))
+        assertEquals(healthy, VectorDiagnostics.quickResult(saved, "ro.boottime.init:456", server.copy(count = 1)))
+        assertNull(VectorDiagnostics.quickResult(saved, stamp, server, deep = true))
+    }
+
+    @Test fun missingAbnormalOrConflictingGenerationNeedsProbe() {
+        for (current in listOf(null, server.copy(count = 3), server.copy(elapsed = 300_000))) {
+            assertNull(VectorDiagnostics.quickResult(emptyList(), stamp, current))
+        }
+        val changed = baseline.copy(server = server.copy(elapsed = server.elapsed + 1))
+        val saved = listOf(Record(clean, baseline), Record(baseline = changed))
+        assertNull(VectorDiagnostics.quickResult(saved, stamp, server))
+        assertNull(VectorDiagnostics.quickResult(saved.reversed(), stamp, server))
+    }
+
+    @Test fun knownContaminationIsImmediateButNewBootNeedsVerification() {
+        val saved = listOf(Record(clean, baseline), Record(dirty, baseline))
+        val blocked = VectorDiagnostics.Result(VectorSafetyState.CONTAMINATED, dirty)
+        assertEquals(blocked, VectorDiagnostics.quickResult(saved, stamp, server))
+        assertEquals(blocked, VectorDiagnostics.quickResult(saved, stamp, null))
+        assertEquals(blocked, VectorDiagnostics.quickResult(saved, stamp, server.copy(count = 3)))
+        assertNull(VectorDiagnostics.quickResult(saved, "ro.boottime.init:456", server))
+        assertNull(VectorDiagnostics.quickResult(saved, null, server))
+        assertNull(VectorDiagnostics.quickResult(listOf(Record(dirty)), stamp, server))
+    }
+
+    @Test fun firstProbeAfterRestartPinsContaminationWithoutANormalBaseline() {
+        val restarted = server.copy(count = 3)
+        val report = dirty.copy(server = restarted)
+        val record = VectorDiagnostics.resolve(emptyList(), stamp, restarted, restarted, report)
+        assertNull(record.baseline)
+        assertEquals(VectorDiagnostics.Result(VectorSafetyState.CONTAMINATED, report),
+            VectorDiagnostics.quickResult(listOf(record), stamp, restarted))
+        val newStamp = "ro.boottime.init:456"
+        val denied = VectorDiagnostics.resolve(listOf(record), newStamp, server, server, null)
+        assertEquals(report, denied.report)
+        assertNull(VectorDiagnostics.quickResult(listOf(denied), newStamp, server))
+        val fresh = clean.copy(daemon = daemon.copy(boot = "22345678-1234-1234-1234-123456789abc"))
+        val next = VectorDiagnostics.resolve(listOf(denied), newStamp, server, server, fresh)
+        assertEquals(clean.state, next.report?.state)
+        assertNull(next.contaminationStamp)
+    }
+
+    @Test fun unchangedBaselineNeedsNoEditorAndFirstWriteLeavesReportAlone() {
+        val calls = mutableListOf<String>()
+        val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) {
+            instance, method, args ->
+            calls += method.name
+            when (method.name) {
+                "putString" -> {
+                    assertEquals(VectorSafetyGate.BASELINE_KEY, args[0])
+                    assertEquals(baseline.encode(), args[1])
+                    instance
+                }
+                "commit" -> true
+                else -> error(method.name)
+            }
+        }
+        val prefs = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) {
+            _, method, _ ->
+            calls += method.name
+            editor
+        } as SharedPreferences
+        assertTrue(VectorDiagnostics.saveBaseline(prefs, Record(clean, baseline), baseline))
+        assertTrue(calls.isEmpty())
+        assertTrue(VectorDiagnostics.saveBaseline(prefs, Record(clean), baseline))
+        assertEquals(listOf("edit", "putString", "commit"), calls)
+    }
 
     @Test fun baselineSurvivesRepeatedDeniedProbesAndManagerRestart() {
         val initial = VectorDiagnostics.resolve(emptyList(), "ro.boottime.init:123", server, server, null)

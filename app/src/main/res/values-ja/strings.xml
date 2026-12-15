@@ -55,10 +55,9 @@
     <string name="error_open_app_info">arrowsホームのアプリ情報を開けませんでした</string>
 
     <string name="footer_info_format">arrows FjHome Tweaks v%1$s • libxposed API 102 • DexKit 2.3\n対象: %2$s</string>
-    <string name="vector_checking">Vector dex2oat を検査中…</string>
+    <string name="vector_checking">起動状態を確認中…</string>
     <string name="vector_healthy">HEALTHY • 純正 ART と一致（FD:マウント ID %1$s）</string>
     <string name="vector_contaminated">CONTAMINATED　Vector dex2oat が汚染状態です。APK更新・コンパイル・再読込を行わず、端末を完全再起動してください</string>
-    <string name="vector_root_unavailable">root未許可のためFD直接検査不可（通常起動中）</string>
     <string name="vector_restarted">RESTARTED • ソフト再起動を検知しました。再読込を停止しています。端末を完全再起動してください。</string>
     <string name="vector_unknown">UNKNOWN • Vector の保持 FD を確認できません。再読込と設定変更を停止しています。</string>
 
@@ -66,10 +65,12 @@
     <string name="animation_open">アプリ起動アニメーション（Open）</string>
     <string name="animation_close">ホーム復帰アニメーション（Close バネ）</string>
     <string name="animation_live">指を離すと保存し、次の並列起動やホーム復帰から反映します。</string>
-    <string name="animation_reset">デフォルトに戻す（Galaxy One UI 既定）</string>
-    <string name="animation_reset_message">起動とホーム復帰の調整値をすべて初期化しますか？ 機能のオン・オフは変わりません。</string>
+    <string name="animation_reset">Galaxy 既定に戻す</string>
+    <string name="animation_reset_arrows">arrows 初期値に戻す</string>
+    <string name="animation_reset_message">起動とホーム復帰のアニメーションの調整値だけを変更します。各機能の ON/OFF は変わりません。</string>
     <string name="animation_reset_confirm">初期化する</string>
-    <string name="animation_reset_done">アニメーションをデフォルトに戻しました</string>
+    <string name="animation_reset_done">アニメーションを Galaxy 既定に戻しました</string>
+    <string name="animation_reset_arrows_done">アニメーションを arrows 初期値に戻しました</string>
     <string name="animation_ms">%1$d ms</string>
     <string name="animation_decimal">%1$.2f</string>
     <string name="open_duration">再生時間</string>

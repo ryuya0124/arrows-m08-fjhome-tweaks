@@ -17,41 +17,110 @@ import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 
 /** 管理画面の直列ワーカー専用。保存済みの正常判定だけで操作を許可しない。 */
 internal object VectorDiagnostics {
+    private const val CONTAMINATION_STAMP = "vector_contamination_stamp"
     private var last = Record()
+    private var localPreferences: SharedPreferences? = null
 
     data class Result(val state: VectorSafetyState, val report: VectorReport? = null)
     data class Probe(val report: VectorReport? = null, val rootUnavailable: Boolean = false)
-    data class Record(val report: VectorReport? = null, val baseline: VectorBaseline? = null) {
+    data class Record(
+        val report: VectorReport? = null,
+        val baseline: VectorBaseline? = null,
+        // 初回検査がソフト再起動後だと正常な基準値がないため、汚染検知時の起動印を別に保持する。
+        val contaminationStamp: String? = null,
+    ) {
+        fun contaminatedAt(stamp: String?): Boolean =
+            report?.state == VectorSafetyState.CONTAMINATED && stamp != null &&
+                (contaminationStamp ?: baseline?.takeIf { it.boot == report.daemon.boot }?.stamp) == stamp
+
         fun save(prefs: SharedPreferences): Boolean = runCatching {
             val editor = prefs.edit()
             if (report == null) editor.remove(VectorSafetyGate.KEY)
             else editor.putString(VectorSafetyGate.KEY, report.encode())
             if (baseline == null) editor.remove(VectorSafetyGate.BASELINE_KEY)
             else editor.putString(VectorSafetyGate.BASELINE_KEY, baseline.encode())
+            if (contaminationStamp == null) editor.remove(CONTAMINATION_STAMP)
+            else editor.putString(CONTAMINATION_STAMP, contaminationStamp)
             editor.commit()
         }.getOrDefault(false)
     }
 
-    private fun read(prefs: SharedPreferences) = Record(
-        VectorReport.parse(prefs.getString(VectorSafetyGate.KEY, null)),
-        VectorBaseline.parse(prefs.getString(VectorSafetyGate.BASELINE_KEY, null)),
-    )
+    private fun read(prefs: SharedPreferences): Record {
+        val report = VectorReport.parse(prefs.getString(VectorSafetyGate.KEY, null))
+        val baseline = VectorBaseline.parse(prefs.getString(VectorSafetyGate.BASELINE_KEY, null))
+        val stamp = if (report?.state == VectorSafetyState.CONTAMINATED)
+            prefs.getString(CONTAMINATION_STAMP, null) else null
+        return Record(report, baseline, stamp)
+    }
 
-    fun inspect(context: Context, service: XposedService?): Result {
+    /** 軽量判定だけで確定できなければ null を返し、FD 検査に進む。 */
+    internal fun quickResult(
+        saved: List<Record>,
+        stamp: String?,
+        server: ServerGeneration?,
+        deep: Boolean = false,
+    ): Result? {
+        if (deep) return null
+        var needsProbe = server?.normalStart != true
+        for (record in saved) {
+            val baseline = record.baseline
+            val report = record.report
+            if (report?.state == VectorSafetyState.CONTAMINATED) {
+                // 起動印が違う場合も、別のカーネルだと FD 検査で確認するまで解除しない。
+                if (record.contaminatedAt(stamp)) {
+                    return Result(VectorSafetyState.CONTAMINATED, report)
+                }
+                needsProbe = true
+            }
+            if (baseline != null && baseline.matches(stamp, null) && baseline.server != server) {
+                needsProbe = true
+            }
+        }
+        return if (needsProbe) null else Result(VectorSafetyState.HEALTHY)
+    }
+
+    internal fun saveBaseline(prefs: SharedPreferences, saved: Record, baseline: VectorBaseline): Boolean =
+        saved.baseline == baseline || runCatching {
+            prefs.edit().putString(VectorSafetyGate.BASELINE_KEY, baseline.encode()).commit()
+        }.getOrDefault(false)
+
+    fun inspect(context: Context, service: XposedService?, deep: Boolean = false): Result {
         check(Looper.myLooper() != Looper.getMainLooper())
-        val local = context.createDeviceProtectedStorageContext()
+        val stamp = VectorBaseline.bootStamp()
+        val before = ServerGeneration.current()
+        val local = localPreferences ?: context.applicationContext.createDeviceProtectedStorageContext()
             .getSharedPreferences("vector_safety", Context.MODE_PRIVATE)
+            .also { localPreferences = it }
         val remote = runCatching { service?.getRemotePreferences(TweaksConfig.PREFS_GROUP) }.getOrNull()
         val shared = runCatching { remote?.let(::read) }.getOrNull()
-        val saved = listOfNotNull(last, read(local), shared)
+        val stored = read(local)
+        val saved = listOfNotNull(last, stored, shared)
+        val quick = quickResult(saved, stamp, before, deep)
+        if (quick != null) {
+            if (quick.state == VectorSafetyState.CONTAMINATED) {
+                // サービス未接続時に検知した汚染も、接続後にホストへ知らせる。
+                last = saved.first { it.contaminatedAt(stamp) }
+                if (!stored.contaminatedAt(stamp)) last.save(local)
+                if (remote != null && shared?.contaminatedAt(stamp) != true) last.save(remote)
+                return quick
+            }
+            // 軽量判定では FD 記録に触れず、未保存の基準値だけを補う。
+            val baseline = saved.firstNotNullOfOrNull { record ->
+                record.baseline?.takeIf { it.matches(stamp, null) }
+            } ?: VectorBaseline(checkNotNull(before), stamp, null)
+            last = Record(baseline = baseline)
+            val persisted = saveBaseline(local, stored, baseline)
+            val published = service == null || (remote != null && shared != null &&
+                saveBaseline(remote, shared, baseline))
+            return if (persisted && published) quick else Result(VectorSafetyState.UNKNOWN)
+        }
+
         // 同じ結果でも再検査の完了をホストへ配信し、途中終了時の正常判定の再利用も防ぐ。
         if (shared?.report?.state == VectorSafetyState.HEALTHY) {
             runCatching { remote?.edit()?.remove(VectorSafetyGate.KEY)?.commit() }
         }
-        val stamp = VectorBaseline.bootStamp(::readProperty)
-        val before = ServerGeneration.current(::readProperty)
         val probe = runCatching { probe(context) }.getOrDefault(Probe())
-        val server = ServerGeneration.current(::readProperty) ?: probe.report?.server
+        val server = ServerGeneration.current() ?: probe.report?.server
         last = resolve(saved, stamp, before, server, probe.report)
         val state = VectorSafetyGate.state(server, last.report, last.baseline?.server,
             rootUnavailable = probe.rootUnavailable)
@@ -71,10 +140,10 @@ internal object VectorDiagnostics {
         fresh: VectorReport?,
     ): Record {
         val boot = fresh?.daemon?.boot
-        val previous = saved.mapNotNull { it.report }.firstOrNull {
-            it.state == VectorSafetyState.CONTAMINATED && (boot == null || it.daemon.boot == boot)
+        val previous = saved.firstOrNull {
+            it.report?.state == VectorSafetyState.CONTAMINATED && (boot == null || it.report.daemon.boot == boot)
         }
-        val report = VectorSafetyGate.merge(previous, fresh)?.takeIf {
+        val report = VectorSafetyGate.merge(previous?.report, fresh)?.takeIf {
             it.state == VectorSafetyState.CONTAMINATED || it.server == server
         }
         // 片方だけ保存できていた場合も、世代の変化を示す記録を優先する。
@@ -85,9 +154,16 @@ internal object VectorDiagnostics {
             record.report?.takeIf { record.baseline == null && it.daemon.boot == boot && it.server.normalStart }?.server
         }
         val first = baseline?.server ?: legacy ?: before ?: fresh?.server ?: server
-        return Record(report, first?.takeIf { it.normalStart }?.let {
+        val resolvedBaseline = first?.takeIf { it.normalStart }?.let {
             VectorBaseline(it, stamp ?: baseline?.stamp, boot ?: baseline?.boot)
-        })
+        }
+        // 検査不能時に前回の汚染を今回の起動に結び付けない。
+        val contaminationStamp = when {
+            report?.state != VectorSafetyState.CONTAMINATED -> null
+            fresh == null -> previous?.contaminationStamp
+            else -> stamp
+        }
+        return Record(report, resolvedBaseline, contaminationStamp)
     }
 
     private const val ROOT_MARKER = "FJHOME_ROOT"
@@ -113,10 +189,6 @@ internal object VectorDiagnostics {
         if (output.exit != 0 || marker + 1 != lines.lastIndex) return Probe()
         return Probe(VectorReport.parse(lines.last()))
     }
-
-    private fun readProperty(name: String): Long? = ServerGeneration.property(name) ?: runCatching {
-        runCommand("/system/bin/getprop", name)?.takeIf { it.exit == 0 }?.text?.toLongOrNull()
-    }.getOrNull()
 
     internal data class Output(val exit: Int, val text: String)
 

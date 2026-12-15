@@ -114,7 +114,7 @@ class FjHomeTweaksModule internal constructor(
         if (key == VectorSafetyGate.KEY || key == VectorSafetyGate.BASELINE_KEY || key == null) {
             synchronized(this) {
                 if (observedPrefs !== prefs) return@synchronized
-                readSafety(prefs)
+                readSafety(prefs, reportChanged = key == VectorSafetyGate.KEY)
                 health.vectorBlocked = !hostAllowed()
                 if (health.vectorBlocked) parallelHook?.clearReopen("vector-blocked")
                 else {
@@ -125,11 +125,11 @@ class FjHomeTweaksModule internal constructor(
         }
     }
 
-    private fun readSafety(prefs: SharedPreferences, initial: Boolean = false) {
+    private fun readSafety(prefs: SharedPreferences, reportChanged: Boolean = false) {
         val saved = runCatching { VectorReport.parse(prefs.getString(VectorSafetyGate.KEY, null)) }.getOrNull()
-        // 保存済みの正常判定は、新しい配信または引継ぎ分だけを許可する。
+        // 基準値だけの更新で前回起動時の正常判定を再利用しない。
         vectorReport = VectorSafetyGate.merge(vectorReport, saved?.takeIf {
-            !initial || it.state == VectorSafetyState.CONTAMINATED || it == vectorReport
+            reportChanged || it.state == VectorSafetyState.CONTAMINATED || it == vectorReport
         })
         val baseline = runCatching {
             VectorBaseline.parse(prefs.getString(VectorSafetyGate.BASELINE_KEY, null))
@@ -306,7 +306,7 @@ class FjHomeTweaksModule internal constructor(
         val remotePrefs = observedPrefs ?: loadRemotePreferencesSafely()?.also { prefs ->
             observedPrefs = prefs
             runCatching { prefs.registerOnSharedPreferenceChangeListener(safetyListener) }
-            readSafety(prefs, initial = true)
+            readSafety(prefs)
         }
         health.vectorBlocked = !hostAllowed()
         if (health.vectorBlocked) {
