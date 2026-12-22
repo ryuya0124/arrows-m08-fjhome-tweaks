@@ -13,11 +13,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.util.Log
+import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.FileDeoptCacheStore
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
@@ -374,7 +377,26 @@ class FjHomeTweaksModule internal constructor(
             return
         }
 
-        val context = HookContext(this, classLoader, remotePrefs, health)
+        val sanitizedPkg = CrashGuard.sanitizeProcessName(hostPackageName)
+        val sanitizedProc = CrashGuard.sanitizeProcessName(hostProcessName)
+        val cacheStore = CrashGuard.resolveDeviceProtectedFilesDir(
+            deviceProtectedDataDir = hostDeDataDir,
+            dataDir = hostDataDir,
+        )?.let {
+            FileDeoptCacheStore(File(it, CrashGuard.GUARD_DIR_NAME), "deopt_cache_$sanitizedProc.properties")
+        }
+        val deoptSession = AutoDeoptSession(
+            module = this,
+            loader = classLoader,
+            moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
+            moduleVersion = BuildConfig.VERSION_CODE,
+            feature = "fjhometweaks_$sanitizedPkg",
+            logTag = TweaksConfig.LOG_TAG,
+            cacheStore = cacheStore,
+            onDiagnostic = { tag, msg -> log(Log.INFO, tag, "deopt: $msg") },
+            onError = { msg, err -> log(Log.WARN, TweaksConfig.LOG_TAG, "deopt: $msg", err) },
+        )
+        val context = HookContext(this, classLoader, remotePrefs, health, deoptSession)
         hookContext = context
         val targetInfo =
             DexFeatureCache.TargetInfo(
@@ -432,6 +454,7 @@ class FjHomeTweaksModule internal constructor(
 
         fun hooksReady() = synchronized(this) {
             if (reloadGeneration.get() != generation) return@synchronized
+            scheduleAutoDeopt(generation, context)
             scheduleHealthy()
             scheduleGuardReport(generation, false, begin.state.strikes, begin.state.resetEpoch,
                 lastResolverSource, 1500L)
@@ -447,6 +470,26 @@ class FjHomeTweaksModule internal constructor(
                 if (reloadGeneration.get() == generation) context.logError("DexKit 解析後のフック登録に失敗しました", error)
             }
         }
+    }
+
+    /** 起動直後で Application が未生成の場合に限り、登録完了から 1.5 秒後と 5 秒後に再試行する。 */
+    private fun scheduleAutoDeopt(generation: Int, context: HookContext) {
+        val offsetsMs = longArrayOf(0L, 1500L, 5000L)
+        fun attempt(index: Int) {
+            if (reloadGeneration.get() != generation || health.bypass) return
+            val appContext = currentApplicationContext()
+            if (appContext != null) {
+                context.scheduleDeopt(appContext)
+                return
+            }
+            val nextMs = offsetsMs.getOrNull(index + 1) ?: return
+            guardScheduler.schedule(
+                { synchronized(this) { attempt(index + 1) } },
+                nextMs - offsetsMs[index],
+                TimeUnit.MILLISECONDS,
+            )
+        }
+        attempt(0)
     }
 
     /** 起動初期に Application がまだ無ければ、システムのコンテキストから管理サービスだけを取得する。 */

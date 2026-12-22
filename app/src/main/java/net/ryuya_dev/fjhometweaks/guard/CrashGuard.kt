@@ -3,6 +3,8 @@ package net.ryuya_dev.fjhometweaks.guard
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardState
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -23,7 +25,7 @@ object CrashGuard {
     const val GUARD_DIR_NAME = "fjhometweaks_guard"
 
     /** 連続失敗による自動セーフモード発動までの許容ストライク数 */
-    const val MAX_STRIKES = 3
+    const val MAX_STRIKES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
 
     /** 保存されたクラッシュガード状態。 */
     data class State(
@@ -66,11 +68,7 @@ object CrashGuard {
         val epochReset = resetEpoch > 0L && current.resetEpoch != resetEpoch
         val base =
             if (versionChanged || epochReset) {
-                State(
-                    moduleVersion = moduleVersion,
-                    hostSignature = hostSignature,
-                    resetEpoch = resetEpoch,
-                )
+                evaluateHealthy(moduleVersion, hostSignature, resetEpoch)
             } else {
                 current
             }
@@ -81,23 +79,63 @@ object CrashGuard {
             base.startedAt > 0 && previousExit.timestamp >= base.startedAt
         val refund = lowMemoryExit && base.pendingStrike
         val continuing = reloading && !priorAttemptId.isNullOrEmpty() && priorAttemptId == base.attemptId
-        if (!continuing && !refund && (base.disabled || base.strikes >= MAX_STRIKES)) {
-            return BeginResult(allowed = false, state = base.copy(disabled = true))
+        if (continuing || lowMemoryExit || reloading) {
+            if (!continuing && !refund && (base.disabled || base.strikes >= MAX_STRIKES)) {
+                return BeginResult(allowed = false, state = base.copy(disabled = true))
+            }
+            val strikes = when {
+                refund -> (base.strikes - 1).coerceAtLeast(0)
+                reloading || lowMemoryExit -> base.strikes
+                else -> base.strikes + 1
+            }
+            return BeginResult(
+                allowed = true,
+                state = base.copy(
+                    strikes = strikes,
+                    disabled = strikes >= MAX_STRIKES,
+                    attemptId = UUID.randomUUID().toString(),
+                    pid = pid,
+                    startedAt = System.currentTimeMillis(),
+                    pendingStrike = if (reloading) continuing && base.pendingStrike else !lowMemoryExit,
+                ),
+                temporaryPause = lowMemoryExit,
+            )
         }
-        val strikes = when {
-            refund -> (base.strikes - 1).coerceAtLeast(0)
-            reloading || lowMemoryExit -> base.strikes
-            else -> base.strikes + 1
-        }
-        val next = base.copy(
-            strikes = strikes,
-            disabled = strikes >= MAX_STRIKES,
-            attemptId = UUID.randomUUID().toString(),
-            pid = pid,
-            startedAt = System.currentTimeMillis(),
-            pendingStrike = if (reloading) continuing && base.pendingStrike else !lowMemoryExit,
+
+        // 経過時間だけで連続失敗を解除しないよう、判定窓の起点を今回の試行時刻に合わせる。
+        val nowMs = System.currentTimeMillis()
+        val kitCurrent = CrashGuardState(
+            moduleVersion = base.moduleVersion,
+            scopeSignature = base.hostSignature,
+            strikes = base.strikes,
+            disabled = base.disabled,
+            resetEpoch = base.resetEpoch,
+            lastAttemptAtMs = nowMs,
+            windowStartAtMs = nowMs,
         )
-        return BeginResult(allowed = true, state = next, temporaryPause = lowMemoryExit)
+        val (allowed, nextKit) = CrashGuardPolicy.evaluateBegin(
+            current = kitCurrent,
+            moduleVersion = moduleVersion,
+            scopeSignature = hostSignature,
+            resetEpoch = resetEpoch,
+            nowMs = nowMs,
+            maxStrikes = MAX_STRIKES,
+        )
+        if (!allowed) return BeginResult(allowed = false, state = base.copy(disabled = true))
+        return BeginResult(
+            allowed = true,
+            state = base.copy(
+                moduleVersion = nextKit.moduleVersion,
+                hostSignature = nextKit.scopeSignature,
+                strikes = nextKit.strikes,
+                disabled = nextKit.disabled,
+                resetEpoch = nextKit.resetEpoch,
+                attemptId = UUID.randomUUID().toString(),
+                pid = pid,
+                startedAt = nowMs,
+                pendingStrike = true,
+            ),
+        )
     }
 
     /** 安定稼働確認後の正常状態を生成する。 */
@@ -105,14 +143,16 @@ object CrashGuard {
         moduleVersion: Int,
         hostSignature: String,
         resetEpoch: Long = 0L,
-    ): State =
-        State(
-            moduleVersion = moduleVersion,
-            hostSignature = hostSignature,
-            strikes = 0,
-            disabled = false,
-            resetEpoch = resetEpoch,
+    ): State {
+        val kit = CrashGuardPolicy.evaluateHealthy(moduleVersion, hostSignature, resetEpoch)
+        return State(
+            moduleVersion = kit.moduleVersion,
+            hostSignature = kit.scopeSignature,
+            strikes = kit.strikes,
+            disabled = kit.disabled,
+            resetEpoch = kit.resetEpoch,
         )
+    }
 
     /** プロセス名をファイル名として安全な文字列へ正規化する。 */
     fun sanitizeProcessName(processName: String?): String {
@@ -223,7 +263,17 @@ object CrashGuard {
         return withFileLock(file) {
             val current = readState(file)
             if (current.attemptId != attemptId) return@withFileLock false
-            writeState(file, current.copy(strikes = 0, disabled = false, attemptId = "", pendingStrike = false))
+            val healthy =
+                CrashGuardPolicy.evaluateHealthy(current.moduleVersion, current.hostSignature, current.resetEpoch)
+            writeState(
+                file,
+                current.copy(
+                    strikes = healthy.strikes,
+                    disabled = healthy.disabled,
+                    attemptId = "",
+                    pendingStrike = false,
+                ),
+            )
         }
     }
 
