@@ -68,7 +68,8 @@ object CrashGuard {
         val epochReset = resetEpoch > 0L && current.resetEpoch != resetEpoch
         val base =
             if (versionChanged || epochReset) {
-                evaluateHealthy(moduleVersion, hostSignature, resetEpoch)
+                val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else current.resetEpoch
+                evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch)
             } else {
                 current
             }
@@ -246,6 +247,7 @@ object CrashGuard {
             val current = readState(file)
             val result = begin(current)
             if (!result.allowed) {
+                if (!current.disabled) writeState(file, result.state)
                 logWarn(
                     "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}",
                 )

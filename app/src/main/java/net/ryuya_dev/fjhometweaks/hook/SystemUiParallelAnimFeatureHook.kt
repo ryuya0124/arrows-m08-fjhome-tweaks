@@ -7,6 +7,7 @@ import android.view.SurfaceControl
 import android.window.IRecentsAnimationRunner
 import android.window.RemoteTransition
 import android.window.TransitionInfo
+import dev.ryuya.xposedkit.HookTransaction
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -100,33 +101,50 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             ReversibleFlag({ field.get(null) as Boolean? }, { field.set(null, it) })
         }
         fun syncSupport(): Boolean = synchronized(this) {
-            if (context.health.bypass) return false
+            if (context.health.bypass || restoreSupport == null) return false
             val enabled = isEnabled()
             runCatching { cache?.set(enabled) }
             enabled
         }
-        context.intercept(support) { chain ->
-            val enabled = syncSupport()
-            if (context.health.bypass) chain.proceed() else enabled
-        }
-        synchronized(this) {
-            restoreSupport = {
-                runCatching { cache?.restore() }
-                    .onFailure { context.logWarn("並列アニメーションの元値を復元できませんでした", it) }
+        context.installHooks { tx ->
+            tx.addCleanup {
+                synchronized(this) {
+                    restore()
+                    restoreSupport = null
+                    updateSupport = null
+                }
             }
-            updateSupport = ::syncSupport
-            syncSupport()
-        }
+            synchronized(this) {
+                // 登録直後に別スレッドがキャッシュを更新しても元値を戻せるようにする。
+                restoreSupport = {
+                    runCatching { cache?.restore() }
+                        .onFailure { context.logWarn("並列アニメーションの元値を復元できませんでした", it) }
+                }
+            }
+            context.intercept(tx, support) { chain ->
+                val enabled = syncSupport()
+                if (context.health.bypass) chain.proceed() else enabled
+            }
+            synchronized(this) {
+                updateSupport = ::syncSupport
+                syncSupport()
+            }
 
-        runCatching { installBridge(context, dexStart, ::syncSupport) }
-            .onFailure { context.logWarn("並列起動のブリッジ復元を登録できませんでした", it) }
-        runCatching { installFinishRollback(context, ::isEnabled) }
-            .onFailure { context.logWarn("並列起動のホーム復帰フックを登録できませんでした", it) }
-        context.logInfo("SystemUI の並列アニメーションフックを有効化しました ($support)")
+            runCatching { installBridge(context, tx, dexStart, ::syncSupport) }
+                .onFailure { context.logWarn("並列起動のブリッジ復元を登録できませんでした", it) }
+            runCatching { installFinishRollback(context, tx, ::isEnabled) }
+                .onFailure { context.logWarn("並列起動のホーム復帰フックを登録できませんでした", it) }
+            context.logInfo("SystemUI の並列アニメーションフックを有効化しました ($support)")
+        }
         return true
     }
 
-    private fun installBridge(context: HookContext, dexStart: Method?, syncSupport: () -> Boolean) {
+    private fun installBridge(
+        context: HookContext,
+        parent: HookTransaction,
+        dexStart: Method?,
+        syncSupport: () -> Boolean,
+    ) = context.installHooks(parent) { tx ->
         val loader = context.classLoader
         val start = dexStart
             ?: loader.loadClass(HANDLER_CLASS).getDeclaredMethod(
@@ -144,9 +162,9 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             ?: mapFields.singleOrNull())?.apply { isAccessible = true }
         if (requestedRemotes == null) {
             context.logWarn("リモート遷移のマップを特定できないためブリッジ復元を省略します")
-            return
+            return@installHooks
         }
-        context.intercept(start) { chain ->
+        context.intercept(tx, start) { chain ->
             runCatching {
                 if (!syncSupport()) return@runCatching
                 val token = chain.args.firstOrNull() as? IBinder ?: return@runCatching
@@ -184,7 +202,11 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
         }
     }
 
-    private fun installFinishRollback(context: HookContext, isEnabled: () -> Boolean) {
+    private fun installFinishRollback(
+        context: HookContext,
+        parent: HookTransaction,
+        isEnabled: () -> Boolean,
+    ) = context.installHooks(parent) { tx ->
         val loader = context.classLoader
         val controller = loader.loadClass("${RECENTS_HANDLER}\$RecentsController")
         val boolean = Boolean::class.javaPrimitiveType!!
@@ -209,7 +231,7 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
         val rollback = RecentsFinishRollback(controller, taskState) { info ->
             taskKind(info as? ActivityManager.RunningTaskInfo)
         }
-        context.intercept(finish) { chain ->
+        context.intercept(tx, finish) { chain ->
             val controllerObj = chain.thisObject ?: return@intercept chain.proceed()
             if (isEnabled()) {
                 runCatching {

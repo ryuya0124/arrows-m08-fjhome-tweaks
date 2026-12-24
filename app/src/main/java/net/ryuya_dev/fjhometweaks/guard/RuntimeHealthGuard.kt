@@ -9,6 +9,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 未取得値はゼロと区別する。メモリ量の単位は KiB。 */
 internal data class HealthSample(
@@ -101,7 +102,10 @@ private fun sampleHealth(context: () -> Context?): HealthSample {
     // File.list は失敗理由を返さないので、例外を取得できるストリームで数える。
     val count = read { Files.newDirectoryStream(File("/proc/self/fd").toPath()).use { it.count() } }
     val runtime = Runtime.getRuntime()
-    val heap = (runtime.totalMemory() - runtime.freeMemory()).toDouble() / runtime.maxMemory()
+    val maxMem = runtime.maxMemory()
+    val heap = if (maxMem > 0L) {
+        ((runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L).toDouble() / maxMem).coerceIn(0.0, 1.0)
+    } else null
     val info = if (exhausted) null else read {
         val manager = context()?.getSystemService(ActivityManager::class.java) ?: return@read null
         ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
@@ -120,6 +124,7 @@ private fun sampleHealth(context: () -> Context?): HealthSample {
 
 /** 検査は専用スレッドで直列実行し、フック入口は公開済みフラグだけを読む。 */
 class RuntimeHealthGuard {
+    private val started = AtomicBoolean(false)
     @Volatile private var retired = false
     @Volatile private var status = Health.NORMAL
     @Volatile internal var pauses = 0
@@ -140,6 +145,7 @@ class RuntimeHealthGuard {
         initiallyStopped: Boolean,
         onChange: (Health) -> Unit,
     ) {
+        if (retired || !started.compareAndSet(false, true)) return
         val policy = HealthPolicy(initiallyStopped)
         status = policy.status
         val monitor = object : Runnable {

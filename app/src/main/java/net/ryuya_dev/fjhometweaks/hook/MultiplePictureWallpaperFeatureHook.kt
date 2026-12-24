@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
+import dev.ryuya.xposedkit.HookTransaction
 import io.github.libxposed.api.XposedInterface.Chain
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -55,9 +56,13 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
 
         var cacheRevision = 0L
 
-        fun bytes(): Long =
-            (portrait?.bitmap?.allocationByteCount?.toLong() ?: 0L) +
-                (landscape?.bitmap?.allocationByteCount ?: 0) + (square?.bitmap?.allocationByteCount ?: 0)
+        fun bytes(): Long {
+            fun size(entry: CachedWallpaper?): Long {
+                val bitmap = entry?.bitmap ?: return 0L
+                return if (!bitmap.isRecycled) bitmap.allocationByteCount.toLong() else 0L
+            }
+            return size(portrait) + size(landscape) + size(square)
+        }
 
         fun dropCopies() {
             portrait = null
@@ -189,6 +194,14 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
 
     override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
         this.context = context
+        context.installHooks { tx ->
+            tx.addCleanup { clearCaches() }
+            if (!registerHooks(tx)) return false
+        }
+        return true
+    }
+
+    private fun registerHooks(tx: HookTransaction): Boolean {
         val engine = WallpaperService.Engine::class.java
         val holder =
             Class.forName("com.android.internal.view.BaseSurfaceHolder", false, engine.classLoader)
@@ -199,9 +212,10 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             vararg types: Class<*>,
             action: (SurfaceHolder, Chain) -> Unit,
         ) {
-            context.intercept(engine.getDeclaredMethod(name, surface, *types)) { chain ->
+            context.intercept(tx, engine.getDeclaredMethod(name, surface, *types)) { chain ->
                 val target = chain.args.firstOrNull() as? SurfaceHolder
-                if (target != null && enabled()) observe { action(target, chain) }
+                // 作成・変更時の有効判定は stateFor で行い、破棄時は常に参照を外す。
+                if (target != null) observe { action(target, chain) }
                 chain.proceed()
             }
         }
@@ -221,7 +235,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             }
         }
 
-        context.intercept(holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java)) { chain ->
+        context.intercept(tx, holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java)) { chain ->
             val canvas = chain.args.firstOrNull() as? Canvas
             if (canvas != null) {
                 // 補完描画そのものを再び観測しないよう、先に登録を外す。
@@ -234,7 +248,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         var lockCount = 0
         fun lock(name: String, vararg types: Class<*>) {
             runCatching {
-                context.intercept(holder.getDeclaredMethod(name, *types)) { chain ->
+                context.intercept(tx, holder.getDeclaredMethod(name, *types)) { chain ->
                     val canvas = chain.proceed()
                     val target = chain.thisObject as? SurfaceHolder
                     if (canvas is Canvas && target != null && enabled())
@@ -248,17 +262,13 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         lock("lockCanvas", Rect::class.java)
         lock("lockHardwareCanvas")
         if (lockCount == 0) return false
-        hookCanvas(Canvas::class.java)
+        hookCanvas(tx, Canvas::class.java)
         runCatching {
-                hookCanvas(
-                    Class.forName(
-                        "android.graphics.BaseRecordingCanvas",
-                        false,
-                        Canvas::class.java.classLoader,
-                    )
-                )
+            context.installHooks(tx) { optional ->
+                val recording = Class.forName("android.graphics.BaseRecordingCanvas", false, Canvas::class.java.classLoader)
+                hookCanvas(optional, recording)
             }
-            .onFailure { context.logWarn("ハードウェア描画の壁紙補正を登録できませんでした", it) }
+        }.onFailure { context.logWarn("ハードウェア描画の壁紙補正を登録できませんでした", it) }
         context.logInfo("MPW_RESIZE_FIX_READY")
         return true
     }
@@ -300,7 +310,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         }
     }
 
-    private fun hookCanvas(owner: Class<*>) {
+    private fun hookCanvas(tx: HookTransaction, owner: Class<*>) {
         val integer = Int::class.javaPrimitiveType!!
         val scalar = Float::class.javaPrimitiveType!!
         val bitmap = Bitmap::class.java
@@ -309,7 +319,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         fun hook(name: String, vararg types: Class<*>) {
             // 継承したメソッドへの二重登録を避ける。
             val method = runCatching { owner.getDeclaredMethod(name, *types) }.getOrNull() ?: return
-            context.intercept(method) { chain ->
+            context.intercept(tx, method) { chain ->
                 if (!observing) return@intercept chain.proceed()
                 val canvas = chain.thisObject as? Canvas ?: return@intercept chain.proceed()
                 val frame = frames[canvas] ?: return@intercept chain.proceed()

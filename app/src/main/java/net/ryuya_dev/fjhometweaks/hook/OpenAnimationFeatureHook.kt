@@ -2,7 +2,7 @@ package net.ryuya_dev.fjhometweaks.hook
 
 import android.app.ActivityOptions
 import android.view.View
-import io.github.libxposed.api.XposedInterface.HookHandle
+import dev.ryuya.xposedkit.HookTransaction
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -30,6 +30,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         private set
 
     private val installed = AtomicBoolean(false)
+    private val captureState = ThreadLocal<CaptureState>()
     private val consecutiveErrors = AtomicInteger(0)
     @Volatile private var circuitBroken = false
 
@@ -103,26 +104,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
     }
 
     override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
-        if (!installed.compareAndSet(false, true)) return true
-
-        val handles = mutableListOf<HookHandle>()
-        var success = false
-        try {
-            success = registerHooks(context, dexBindings, handles)
-            return success
-        } finally {
-            if (!success) {
-                handles.asReversed().forEach { runCatching { it.unhook() } }
-                installed.set(false)
-            }
-        }
-    }
-
-    private fun registerHooks(
-        context: HookContext,
-        dexBindings: Map<String, String>,
-        handles: MutableList<HookHandle>,
-    ): Boolean {
+        if (installed.get()) return true
         val classLoader = context.classLoader
         val fromDex = resolveFromDexBinding(classLoader, dexBindings, context)
         val launchOptionsMethod = fromDex ?: resolveByFallbackReflection(classLoader)
@@ -131,6 +113,16 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             return false
         }
 
+        return installResolved(context, launchOptionsMethod, findMakeRemoteAnimationMethods(), fromDex != null)
+    }
+
+    /** 解決済みの生成メソッドと起動メソッドを一組として登録する。 */
+    internal fun installResolved(
+        context: HookContext,
+        launchOptionsMethod: Method,
+        makeRemoteMethods: List<Method>,
+        fromDex: Boolean,
+    ): Boolean {
         val wrapperBinding = resolveWrapperBinding(launchOptionsMethod.returnType)
         if (wrapperBinding == null) {
             context.logError(
@@ -139,15 +131,34 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
             return false
         }
 
-        val makeRemoteMethods = findMakeRemoteAnimationMethods()
         if (makeRemoteMethods.isEmpty()) {
             context.logError("ActivityOptions.makeRemoteAnimation が見つかりませんでした")
             return false
         }
 
+        if (!installed.compareAndSet(false, true)) return true
+        context.installHooks { tx ->
+            tx.addCleanup { installed.set(false) }
+            registerHooks(context, tx, launchOptionsMethod, makeRemoteMethods, wrapperBinding)
+            val sourceLabel = if (fromDex) "dexkit" else "reflection"
+            context.logInfo(
+                "起動アニメーション復活フックを有効化しました (source=$sourceLabel, target=${launchOptionsMethod.declaringClass.name}#${launchOptionsMethod.name}, makeRemote=${makeRemoteMethods.size}件)",
+            )
+        }
+        lastUsedDexBinding = fromDex
+        return true
+    }
+
+    private fun registerHooks(
+        context: HookContext,
+        tx: HookTransaction,
+        launchOptionsMethod: Method,
+        makeRemoteMethods: List<Method>,
+        wrapperBinding: WrapperBinding,
+    ) {
         // getActivityLaunchOptions 実行中に生成される RemoteAnimation 版 ActivityOptions を捕捉
         for (makeRemoteMethod in makeRemoteMethods) {
-            handles += context.intercept(makeRemoteMethod) { chain ->
+            context.intercept(tx, makeRemoteMethod) { chain ->
                 val result = chain.proceed()
                 val state = captureState.get()
                 if (state != null && state.depth > 0 && result is ActivityOptions) {
@@ -158,7 +169,7 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
         }
 
         // ClipReveal へ差し替えられた戻り値を、捕捉済みの RemoteAnimation 版へ安全に差し戻す
-        handles += context.intercept(launchOptionsMethod) { chain ->
+        context.intercept(tx, launchOptionsMethod) { chain ->
             if (
                 circuitBroken ||
                     !context.isEnabled(
@@ -218,13 +229,6 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
                 }
             }
         }
-
-        lastUsedDexBinding = fromDex != null
-        val sourceLabel = if (lastUsedDexBinding) "dexkit" else "reflection"
-        context.logInfo(
-            "起動アニメーション復活フックを有効化しました (source=$sourceLabel, target=${launchOptionsMethod.declaringClass.name}#${launchOptionsMethod.name}, makeRemote=${makeRemoteMethods.size}件)",
-        )
-        return true
     }
 
     companion object {
@@ -235,8 +239,6 @@ class OpenAnimationFeatureHook : FjHomeFeatureHook {
 
         /** 実行時例外が連続した際に本機能のみ自動停止するサーキットブレーカー閾値 */
         private const val MAX_CONSECUTIVE_RUNTIME_ERRORS = 5
-
-        private val captureState = ThreadLocal<CaptureState>()
 
         private fun selectBestCandidate(list: MethodDataList): MethodData? =
             list.singleOrNull { it.isMethod && it.returnTypeName == "com.android.launcher3.util.ActivityOptionsWrapper" }

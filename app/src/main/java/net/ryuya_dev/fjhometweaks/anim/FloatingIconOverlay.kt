@@ -33,6 +33,7 @@ private constructor(
         home: Rect,
         scale: Float,
     ): Boolean {
+        if (scale <= 0f || !scale.isFinite()) return false
         if (u > fadeEnd) {
             if (icon.visibility == View.INVISIBLE) return false
             icon.visibility = View.INVISIBLE

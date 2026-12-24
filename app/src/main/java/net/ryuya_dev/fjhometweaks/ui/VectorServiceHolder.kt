@@ -84,14 +84,38 @@ internal object VectorServiceHolder {
         if (screen?.listener === listener) screen = null
     }
 
-    private fun snapshot(service: XposedService?): Snapshot? = runCatching {
+    private fun snapshot(service: XposedService?): Snapshot? {
         service ?: return null
-        Snapshot(
-            service.frameworkName, service.frameworkVersion, service.apiVersion, service.scope,
-            runCatching { service.runningTargets }.getOrNull(),
-            runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP).all }.getOrNull(),
+        return Snapshot(
+            framework = runCatching { service.frameworkName }.getOrNull() ?: return null,
+            version = runCatching { service.frameworkVersion }.getOrNull() ?: return null,
+            api = runCatching { service.apiVersion }.getOrNull() ?: return null,
+            scope = runCatching { service.scope }.getOrNull().orEmpty(),
+            targets = runCatching { service.runningTargets }.getOrNull(),
+            preferences = runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP).all }.getOrNull(),
         )
-    }.getOrNull()
+    }
+
+    /** 新しい要求で無効になるのは再描画だけ。保存結果は要求元が接続中なら必ず返す。 */
+    internal class Request(
+        private val attached: () -> Boolean,
+        private val sameService: () -> Boolean,
+        private val latest: () -> Boolean,
+        private val finishAfterDetach: Boolean,
+        private val complete: ((Boolean) -> Unit)?,
+    ) {
+        fun active() = attached() && sameService() && latest()
+
+        fun canEdit() = complete != null && sameService() && (attached() || finishAfterDetach)
+
+        fun deliver(success: Boolean, render: () -> Unit = {}) {
+            try {
+                if (active()) render()
+            } finally {
+                if (attached()) complete?.invoke(success)
+            }
+        }
+    }
 
     fun triggerAutoHotReloadIfStale(force: Boolean = false) = inspect(force, null, null)
 
@@ -108,18 +132,31 @@ internal object VectorServiceHolder {
         finishAfterDetach: Boolean = false,
     ) {
         // APK 置換や接続通知だけでは root を起動せず、次の画面表示で改めて確認する。
-        val owner = screen ?: return
+        val owner = screen
+        if (owner == null) {
+            if (complete != null) mainHandler.post { complete(false) }
+            return
+        }
         val service = currentService
-        val request = generation.incrementAndGet()
-        fun active() = screen === owner && currentService === service && generation.get() == request
-        // 連続操作では表示だけを最新の要求に絞り、各書き込みは順番に実行する。
-        fun canEdit() = action != null && currentService === service && (screen === owner || finishAfterDetach)
-        if (force) mainHandler.post { if (active()) owner.listener.render(null, null) }
+        val id = generation.incrementAndGet()
+        val request = Request(
+            attached = { screen === owner },
+            sameService = { currentService === service },
+            latest = { generation.get() == id },
+            finishAfterDetach = finishAfterDetach,
+            complete = complete,
+        )
+        fun skipRequest(): Boolean {
+            if (request.active() || request.canEdit()) return false
+            if (complete != null) mainHandler.post { request.deliver(false) }
+            return true
+        }
+        if (force) mainHandler.post { if (request.active()) owner.listener.render(null, null) }
         worker.execute {
-            if (!active() && !canEdit()) return@execute
+            if (skipRequest()) return@execute
             val result = runCatching { VectorDiagnostics.inspect(owner.context, service, deep = force) }
                 .getOrElse { VectorDiagnostics.Result(VectorSafetyState.UNKNOWN) }
-            if (!active() && !canEdit()) return@execute
+            if (skipRequest()) return@execute
             // 自動検査で得た正常レポートはホストへの引き継ぎにだけ使う。
             val displayResult = if (!force && result.state == VectorSafetyState.HEALTHY && result.report != null)
                 result.copy(report = null) else result
@@ -127,17 +164,20 @@ internal object VectorServiceHolder {
             var success = false
             if (service != null && result.state.allowsOperations) {
                 if (action != null) {
-                    success = runCatching {
-                        action(service.getRemotePreferences(TweaksConfig.PREFS_GROUP))
-                    }.isSuccess
+                    if (request.canEdit()) {
+                        success = runCatching {
+                            action(service.getRemotePreferences(TweaksConfig.PREFS_GROUP))
+                        }.isSuccess
+                    }
                 } else {
+                    val daemonKey = result.report?.daemon?.let { "${it.boot}:${it.pid}:${it.ticks}" } ?: "quick"
                     for (target in before?.targets.orEmpty()) {
-                        if (!active()) break
+                        if (!request.active()) break
                         if (target.processName.substringBefore(':') !in TweaksConfig.scopePackages) continue
                         if (target.state == HookedTarget.State.RELOADING) continue
                         if (target.state != HookedTarget.State.STALE &&
                             target.loadedVersionCode == BuildConfig.VERSION_CODE.toLong()) continue
-                        val key = "${result.report?.daemon}:${target.pid}:${target.loadedVersionCode}"
+                        val key = "$daemonKey:${target.pid}:${target.loadedVersionCode}"
                         if (!attempts.reserve(key, result.state, force)) continue
                         runCatching {
                             val extras = Bundle().apply {
@@ -148,9 +188,9 @@ internal object VectorServiceHolder {
                                 Log.i(TweaksConfig.LOG_TAG, "AUTO_HOT_RELOAD pid=${target.pid} status=$status")
                                 worker.execute callback@{
                                     if (status != HotReloadResult.Status.SUCCEEDED) attempts.failed(key)
-                                    if (!active()) return@callback
+                                    if (!request.active()) return@callback
                                     val updated = snapshot(service)
-                                    mainHandler.post { if (active()) owner.listener.render(updated, displayResult) }
+                                    mainHandler.post { if (request.active()) owner.listener.render(updated, displayResult) }
                                 }
                             }
                         }.onFailure {
@@ -160,13 +200,9 @@ internal object VectorServiceHolder {
                     }
                 }
             }
-            if (!active()) return@execute
-            val updated = if (action != null) snapshot(service) else before
+            val updated = if (action != null && request.active()) snapshot(service) else before
             mainHandler.post {
-                if (active()) {
-                    owner.listener.render(updated, displayResult)
-                    complete?.invoke(success)
-                }
+                request.deliver(success) { owner.listener.render(updated, displayResult) }
             }
         }
     }

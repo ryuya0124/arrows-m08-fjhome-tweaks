@@ -107,4 +107,24 @@ class CrashGuardTest {
         assertTrue(next.temporaryPause)
         assertEquals(0, next.state.strikes)
     }
+
+    @Test fun versionChangePreservesLastKnownEpochWhenPreferencesAreUnavailable() {
+        val blocked = CrashGuard.State(144, "host", CrashGuard.MAX_STRIKES, true, 42L)
+        for (reloading in listOf(false, true)) {
+            val result = CrashGuard.evaluateBegin(blocked, 145, "host", 0L, reloading = reloading)
+            assertTrue(result.allowed)
+            assertEquals(42L, result.state.resetEpoch)
+            assertEquals(if (reloading) 0 else 1, result.state.strikes)
+        }
+        assertEquals(43L, CrashGuard.evaluateBegin(blocked, 145, "host", 43L).state.resetEpoch)
+    }
+
+    @Test fun blockedAttemptPersistsMissingDisabledFlag() {
+        val file = folder.newFile("guard.properties")
+        val current = CrashGuard.State(145, "host", CrashGuard.MAX_STRIKES, disabled = false, resetEpoch = 7L)
+        assertTrue(CrashGuard.writeState(file, current))
+        val result = CrashGuard.beginAttempt(file, "host", 145)
+        assertFalse(result.allowed)
+        assertEquals(current.copy(disabled = true), CrashGuard.readState(file))
+    }
 }

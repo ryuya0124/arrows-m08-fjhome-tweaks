@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import dev.ryuya.xposedkit.HookTransaction
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -77,15 +78,18 @@ internal class ClosingIconTouchHook(
         }
     }
 
-    fun install(calculate: Method, home: (Any) -> Boolean) {
+    fun install(calculate: Method, home: (Any) -> Boolean, parent: HookTransaction? = null) =
+        context.installHooks(parent) { tx -> registerHooks(tx, calculate, home) }
+
+    private fun registerHooks(tx: HookTransaction, calculate: Method, home: (Any) -> Boolean) {
         val loader = context.classLoader
         val workspace = loader.loadClass("com.android.launcher3.Workspace")
-        context.intercept(workspace.getDeclaredMethod("isFinishedSwitchingState")) { chain ->
+        context.intercept(tx, workspace.getDeclaredMethod("isFinishedSwitchingState")) { chain ->
             if (Looper.myLooper() == main.looper && clicking != null) true else chain.proceed()
         }
 
         val listener = loader.loadClass("com.android.launcher3.views.ListenerView")
-        context.intercept(listener.getDeclaredMethod("onControllerInterceptTouchEvent", MotionEvent::class.java)) { chain ->
+        context.intercept(tx, listener.getDeclaredMethod("onControllerInterceptTouchEvent", MotionEvent::class.java)) { chain ->
             val event = chain.args[0] as MotionEvent
             if (event.action == MotionEvent.ACTION_DOWN && matching(event) != null) {
                 context.logInfo("CONCURRENT_LISTENER_VIEW_SUPPRESSED")
@@ -99,7 +103,7 @@ internal class ClosingIconTouchHook(
             layer.getDeclaredMethod("dispatchTouchEvent", motion),
             layer.getDeclaredMethod("proxyTouchEvent", motion, Boolean::class.javaPrimitiveType),
         )) {
-            context.intercept(method) { chain ->
+            context.intercept(tx, method) { chain ->
                 val event = chain.args[0] as MotionEvent
                 val press = observe(event, layer = chain.thisObject)
                 if (event.action != MotionEvent.ACTION_UP || press?.tap?.ready() != true)
@@ -111,7 +115,7 @@ internal class ClosingIconTouchHook(
 
         // スクロールには本来の指離れを渡す。子のアイコンにまで届く場合だけクリックを取り消す。
         val bubble = loader.loadClass("com.android.launcher3.BubbleTextView")
-        context.intercept(bubble.getDeclaredMethod("onTouchEvent", motion)) { chain ->
+        context.intercept(tx, bubble.getDeclaredMethod("onTouchEvent", motion)) { chain ->
             val event = chain.args[0] as MotionEvent
             if (event.action != MotionEvent.ACTION_UP || matching(event)?.tap?.rejected != true)
                 return@intercept chain.proceed()
@@ -121,7 +125,7 @@ internal class ClosingIconTouchHook(
         val type = inputProxy.type
         val consumer = type.getDeclaredField("mInputConsumer").apply { isAccessible = true }
         val callback = type.getDeclaredField("mOnTouchDownCallback").apply { isAccessible = true }
-        context.intercept(type.getDeclaredMethod("onInputConsumerMotionEvent", motion)) { chain ->
+        context.intercept(tx, type.getDeclaredMethod("onInputConsumerMotionEvent", motion)) { chain ->
             val proxy = chain.thisObject ?: return@intercept chain.proceed()
             val event = chain.args[0] as MotionEvent
             val press = observe(event, proxy = proxy)
@@ -138,7 +142,7 @@ internal class ClosingIconTouchHook(
                 runCatching { if (consumer.get(proxy) == null) callback.set(proxy, saved) }
             }
         }
-        context.intercept(calculate) { chain ->
+        context.intercept(tx, calculate) { chain ->
             val owner = chain.thisObject
             if (owner != null && Looper.myLooper() == main.looper) {
                 clear()

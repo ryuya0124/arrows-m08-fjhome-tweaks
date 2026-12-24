@@ -60,7 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var editable = false
     private val serviceListener = VectorServiceHolder.Listener(::renderServiceState)
     private val guardListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == GuardStatusStore.KEY_UPDATED_AT) renderCrashGuardCard()
+        if (key == GuardStatusStore.KEY_UPDATED_AT || key == null) runOnUiThread { renderCrashGuardCard() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,7 +176,8 @@ class MainActivity : AppCompatActivity() {
         val diagnostic = findViewById<TextView>(R.id.vector_diagnostic)
         val message = when (result?.state) {
             VectorSafetyState.HEALTHY -> result.report?.let { getString(R.string.vector_healthy, it.descriptor) }
-            VectorSafetyState.ROOT_UNAVAILABLE, null -> null
+            null -> getString(R.string.vector_checking)
+            VectorSafetyState.ROOT_UNAVAILABLE -> null
             VectorSafetyState.CONTAMINATED -> getString(R.string.vector_contaminated)
             VectorSafetyState.RESTARTED -> getString(R.string.vector_restarted)
             VectorSafetyState.UNKNOWN -> getString(R.string.vector_unknown)
@@ -184,18 +185,37 @@ class MainActivity : AppCompatActivity() {
         diagnostic.visibility = if (message == null) View.GONE else View.VISIBLE
         diagnostic.text = message
         diagnostic.setBackgroundColor(if (unsafe) 0xffb00020.toInt() else android.graphics.Color.TRANSPARENT)
-        diagnostic.setTextColor(if (unsafe) android.graphics.Color.WHITE else
-            MaterialColors.getColor(statusCard, if (service == null)
-                com.google.android.material.R.attr.colorOnErrorContainer
-            else com.google.android.material.R.attr.colorOnPrimaryContainer))
+        if (checking && statusTitleView.text.isNullOrEmpty()) {
+            applyCardColors(
+                statusCard,
+                com.google.android.material.R.attr.colorSurfaceContainerHigh,
+                com.google.android.material.R.attr.colorOnSurface,
+                statusTitleView,
+                statusDetailView,
+                targetStatusView,
+            )
+            statusTitleView.setText(R.string.app_name)
+            statusDetailView.setText(R.string.target_status_unknown)
+            targetStatusView.visibility = View.GONE
+        }
+        diagnostic.setTextColor(when {
+            unsafe -> android.graphics.Color.WHITE
+            checking -> statusTitleView.currentTextColor
+            service == null -> MaterialColors.getColor(statusCard, com.google.android.material.R.attr.colorOnErrorContainer)
+            else -> MaterialColors.getColor(statusCard, com.google.android.material.R.attr.colorOnPrimaryContainer)
+        })
         val canRetry = result?.state?.requiresReboot == false
         findViewById<View>(R.id.btn_refresh_status).isEnabled = canRetry
         findViewById<View>(R.id.btn_open_fjhome_info).isEnabled = canRetry
         editable = result?.state?.allowsOperations == true && service?.preferences != null
-        if (!checking) preferences = service?.preferences
+        if (!checking) {
+            if (service == null) preferences = null
+            else if (service.preferences != null) preferences = service.preferences
+        }
         renderCrashGuardCard()
         setSwitchesState()
         if (checking) return
+        targetStatusView.visibility = View.VISIBLE
         if (service == null) {
             applyCardColors(
                 statusCard,
@@ -330,7 +350,9 @@ class MainActivity : AppCompatActivity() {
             check(GuardStatusStore.clearAll(applicationContext))
         }) { success ->
             val message = if (success) R.string.snackbar_guard_reset else R.string.error_save_failed
-            Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
+            if (!isFinishing && !isDestroyed) {
+                Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -381,7 +403,11 @@ class MainActivity : AppCompatActivity() {
 
     /** トグル変更を RemotePreferences へ保存し、結果を通知する。 */
     private fun persistTweakState(descriptor: TweakDescriptor, enabled: Boolean) {
-        if (!editable) return
+        if (!editable) {
+            setSwitchesState()
+            return
+        }
+        if (descriptor.prefKey == TweaksConfig.KEY_RESTORE_OPEN_ANIMATION) updateParallelSwitch(editable)
         VectorServiceHolder.edit({ remotePrefs ->
             check(remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).commit())
         }) { success ->
@@ -390,7 +416,9 @@ class MainActivity : AppCompatActivity() {
                 descriptor.liveApply -> R.string.snackbar_applied_live
                 else -> R.string.snackbar_applied_restart_needed
             }
-            Snackbar.make(rootContainer, message, Snackbar.LENGTH_SHORT).show()
+            if (!isFinishing && !isDestroyed) {
+                Snackbar.make(rootContainer, message, Snackbar.LENGTH_SHORT).show()
+            }
         }
     }
 

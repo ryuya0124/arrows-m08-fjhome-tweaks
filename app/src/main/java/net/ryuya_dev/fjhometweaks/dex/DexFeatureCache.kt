@@ -72,12 +72,28 @@ object DexFeatureCache {
      * （バックグラウンドスレッドからの呼び出し専用）。
      * 一時例外が発生した機能には負キャッシュを書込まず次回再試行を許可する。
      */
-    @Synchronized
     fun resolveFeaturesBatch(
         scanners: Map<String, (DexKitBridge) -> Map<String, String>?>,
         target: TargetInfo,
         canScan: () -> Boolean,
+    ): Map<String, Map<String, String>> = resolveBatch(
+        scanners, target, canScan,
+        loadNative = ::ensureNativeLoaded,
+        openBridge = { DexKitBridge.create(it) },
+        configureBridge = { it.setThreadNum(2) },
+    )
+
+    /** 解析とキャッシュ確定の境界を、ネイティブライブラリなしでも検証できるようにする。 */
+    @Synchronized
+    internal fun <B : AutoCloseable> resolveBatch(
+        scanners: Map<String, (B) -> Map<String, String>?>,
+        target: TargetInfo,
+        canScan: () -> Boolean,
+        loadNative: () -> Unit,
+        openBridge: (String) -> B,
+        configureBridge: (B) -> Unit,
     ): Map<String, Map<String, String>> {
+        val active = { canScan() && !Thread.currentThread().isInterrupted }
         val resolved = LinkedHashMap<String, Map<String, String>>()
         if (scanners.isEmpty()) return resolved
 
@@ -108,9 +124,9 @@ object DexFeatureCache {
             }
         }
 
-        if (missedFeatures.isEmpty() || !canScan()) return resolved
+        if (missedFeatures.isEmpty() || !active()) return resolved
 
-        runCatching { ensureNativeLoaded() }
+        runCatching { loadNative() }
             .onFailure { error ->
                 Log.e(TweaksConfig.LOG_TAG, "DEXKIT_NATIVE_LOAD_FAILED", error)
                 return resolved
@@ -118,25 +134,23 @@ object DexFeatureCache {
 
         val newDiskEntries = LinkedHashMap<String, CachedEntry>()
         runCatching {
-                if (!canScan()) return resolved
-                DexKitBridge.create(apk.path).use { bridge ->
-                    bridge.setThreadNum(2)
+                if (!active()) return resolved
+                openBridge(apk.path).use { bridge ->
+                    configureBridge(bridge)
                     for (featureId in missedFeatures) {
-                        if (!canScan()) return resolved
+                        if (!active()) return resolved
                         val scanner = scanners[featureId] ?: continue
                         val key = cacheKeys[featureId] ?: continue
                         runCatching { scanner(bridge) }
                             .onSuccess { found ->
                                 if (!found.isNullOrEmpty()) {
                                     val entry = CachedEntry(ready = true, bindings = found.toMap())
-                                    memoryCache[key] = entry
                                     newDiskEntries[key] = entry
                                     resolved[featureId] = entry.bindings
                                 } else {
                                     // 正常完了して未検出だった場合のみ負キャッシュを保存
                                     val missing =
                                         CachedEntry(ready = false, bindings = emptyMap())
-                                    memoryCache[key] = missing
                                     newDiskEntries[key] = missing
                                 }
                             }
@@ -153,10 +167,13 @@ object DexFeatureCache {
             }
             .onFailure { bridgeError ->
                 Log.e(TweaksConfig.LOG_TAG, "DEXKIT_BRIDGE_FAILED apk=${apk.path}", bridgeError)
+                return resolved
             }
 
-        if (cacheFile != null && newDiskEntries.isNotEmpty()) {
-            writeDiskEntries(cacheFile, newDiskEntries)
+        // 最後の解析中に失効した世代の結果は、メモリにもディスクにも公開しない。
+        if (newDiskEntries.isNotEmpty() && active()) {
+            if (cacheFile != null) writeDiskEntries(cacheFile, newDiskEntries)
+            memoryCache.putAll(newDiskEntries)
         }
 
         return resolved

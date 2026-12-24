@@ -9,6 +9,7 @@ import android.os.UserHandle
 import android.view.RemoteAnimationTarget
 import android.view.View
 import android.window.TransitionInfo
+import dev.ryuya.xposedkit.HookTransaction
 import io.github.libxposed.api.XposedInterface.Invoker
 import java.lang.reflect.Method
 import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
@@ -56,13 +57,13 @@ internal class HomeReopenController(
     private fun enabled() = !ParallelLaunchController.retired &&
         context.isEnabled(TweaksConfig.KEY_RESTORE_OPEN_ANIMATION, TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION)
 
-    fun install() {
-        context.intercept(base.getDeclaredMethod("onResume")) { chain ->
+    fun install(parent: HookTransaction? = null) = context.installHooks(parent) { tx ->
+        context.intercept(tx, base.getDeclaredMethod("onResume")) { chain ->
             val result = chain.proceed()
             current?.takeIf { it.launcher === chain.thisObject && it.state.finished }?.scheduleResume()
             result
         }
-        context.intercept(handlerType.getDeclaredMethod("invalidateHandler")) { chain ->
+        context.intercept(tx, handlerType.getDeclaredMethod("invalidateHandler")) { chain ->
             current?.takeIf { it.handler === chain.thisObject }?.state?.onHandlerInvalidated()
             chain.proceed()
         }
@@ -71,7 +72,7 @@ internal class HomeReopenController(
             "onRecentsAnimationStart", controller.type, targets.type, TransitionInfo::class.java,
         )
         for (method in listOf(started, handlerType.getDeclaredMethod("onCalculateEndTarget"))) {
-            context.intercept(method) { chain ->
+            context.intercept(tx, method) { chain ->
                 val result = chain.proceed()
                 if (Looper.myLooper() == main.looper && enabled()) {
                     runCatching { chain.thisObject?.let(::observe) }

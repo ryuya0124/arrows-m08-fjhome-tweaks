@@ -3,11 +3,14 @@ package net.ryuya_dev.fjhometweaks.dex
 import java.io.File
 import java.io.IOException
 import java.util.Properties
+import net.ryuya_dev.fjhometweaks.guard.CrashGuard
 import net.ryuya_dev.fjhometweaks.guard.writeAtomically
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -70,5 +73,59 @@ class DexFeatureCacheTest {
         }
         assertEquals("previous", file.readText())
         assertEquals(listOf(file), folder.root.listFiles()!!.toList())
+    }
+
+    @Test fun invalidationDuringFinalScanLeavesDiskAndMemoryUntouched() {
+        verifyCancelledScan(interrupt = false)
+    }
+
+    @Test fun interruptionDuringFinalScanLeavesDiskAndMemoryUntouched() {
+        verifyCancelledScan(interrupt = true)
+    }
+
+    private fun verifyCancelledScan(interrupt: Boolean) {
+        val apk = folder.newFile("base.apk")
+        val target = DexFeatureCache.TargetInfo(apk.path, folder.root.path, null, "host")
+        val cache = File(folder.root, "files/${CrashGuard.GUARD_DIR_NAME}/dexkit_host.properties")
+        cache.parentFile!!.mkdirs()
+        cache.writeText("previous=ready")
+        var active = true
+        var closed = false
+        val scanned = mutableListOf<String>()
+        val scanners = linkedMapOf<String, (AutoCloseable) -> Map<String, String>?>(
+            "first" to { _: AutoCloseable ->
+                scanned += "first"
+                mapOf("method" to "launch")
+            },
+            "last" to { _: AutoCloseable ->
+                scanned += "last"
+                if (interrupt) Thread.currentThread().interrupt() else active = false
+                null
+            },
+        )
+        try {
+            DexFeatureCache.resolveBatch(
+                scanners, target, canScan = { active },
+                loadNative = {}, openBridge = { AutoCloseable { closed = true } }, configureBridge = {},
+            )
+        } finally {
+            // テスト実行スレッドに割り込み状態を残さない。
+            if (interrupt) Thread.interrupted()
+        }
+        assertTrue(closed)
+        assertEquals(listOf("first", "last"), scanned)
+        assertEquals("previous=ready", cache.readText())
+        for (id in scanners.keys) assertNull(DexFeatureCache.readCachedFeature(id, target))
+
+        // 次世代では同じ対象の解析をやり直せる。
+        val retry = mapOf<String, (AutoCloseable) -> Map<String, String>?>(
+            "first" to { _: AutoCloseable -> mapOf("method" to "retry") },
+        )
+        DexFeatureCache.resolveBatch(
+            retry, target, canScan = { true },
+            loadNative = {}, openBridge = { AutoCloseable {} }, configureBridge = {},
+        )
+        assertTrue(cache.readText().contains("retry"))
+        assertEquals("retry", DexFeatureCache.readCachedFeature("first", target)?.bindings?.get("method"))
     }
 }

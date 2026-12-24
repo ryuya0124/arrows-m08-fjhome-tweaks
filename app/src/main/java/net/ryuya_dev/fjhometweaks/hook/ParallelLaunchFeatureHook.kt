@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.window.RemoteTransition
 import android.window.TransitionInfo
+import dev.ryuya.xposedkit.HookTransaction
 import io.github.libxposed.api.XposedInterface.Invoker
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -61,6 +62,13 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
     }
 
     override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
+        context.installHooks { tx ->
+            if (!registerHooks(context, dexBindings, tx)) return false
+        }
+        return true
+    }
+
+    private fun registerHooks(context: HookContext, dexBindings: Map<String, String>, tx: HookTransaction): Boolean {
         val loader = context.classLoader
         val manager = loader.loadClass("com.android.launcher3.QuickstepTransitionManager")
         val item = loader.loadClass("com.android.launcher3.model.data.ItemInfo")
@@ -110,26 +118,28 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         val iconMethod = runCatching { bubble.getMethod("getIcon") }.getOrNull()
 
         runCatching {
+            context.installHooks(tx) { optional ->
                 val resumed =
                     loader.loadClass("com.android.launcher3.BaseActivity")
                         .getDeclaredMethod("hasBeenResumed")
                 check(resumed.returnType == Boolean::class.javaPrimitiveType)
-                context.intercept(resumed) { chain ->
+                context.intercept(optional, resumed) { chain ->
                     if (ParallelLaunchController.isSwitchingLaunch() || bypassResumedForConcurrentLaunch.get() == true)
                         true
                     else chain.proceed()
                 }
             }
-            .onFailure { context.logWarn("割り込み起動用の再開状態フックを設定できませんでした", it) }
+        }.onFailure { context.logWarn("割り込み起動用の再開状態フックを設定できませんでした", it) }
 
         runCatching {
+            context.installHooks(tx) { optional ->
                 val startActivity = loader.loadClass("com.android.launcher3.Launcher").getDeclaredMethod(
                     "startActivitySafely",
                     View::class.java,
                     Intent::class.java,
                     loader.loadClass("com.android.launcher3.model.data.ItemInfo"),
                 )
-                context.intercept(startActivity) { chain ->
+                context.intercept(optional, startActivity) { chain ->
                     reopen?.defer(
                         chain.thisObject, chain.args[0] as? View, chain.args[1] as? Intent, chain.args[2],
                     )?.let { return@intercept it }
@@ -148,10 +158,11 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                     }
                 }
                 runCatching {
-                    reopen = HomeReopenController(context, startActivity, item).also { it.install() }
+                    optional.addCleanup { reopen = null }
+                    reopen = HomeReopenController(context, startActivity, item).also { it.install(optional) }
                 }.onFailure { context.logWarn("同一タスクの再起動保留を設定できませんでした", it) }
             }
-            .onFailure { context.logWarn("同時起動時の起動保留を回避するフックを設定できませんでした", it) }
+        }.onFailure { context.logWarn("同時起動時の起動保留を回避するフックを設定できませんでした", it) }
 
         fun findIconAt(rootView: View, rawX: Float, rawY: Float): Pair<View, Rect>? {
             if (
@@ -182,7 +193,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         }
 
         val originalInput = context.xposed.getInvoker(input).setType(Invoker.Type.ORIGIN)
-        context.intercept(input) { chain ->
+        context.intercept(tx, input) { chain ->
             val consumed =
                 runCatching {
                     val event = chain.args.firstOrNull() as? MotionEvent ?: return@runCatching false
@@ -213,7 +224,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             if (consumed) null else chain.proceed()
         }
 
-        context.intercept(launch) { chain ->
+        context.intercept(tx, launch) { chain ->
             val previous = launchView.get()
             launchView.set(chain.args[0] as? View)
             try {
@@ -223,7 +234,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             }
         }
 
-        context.intercept(factory) { chain ->
+        context.intercept(tx, factory) { chain ->
             val view = launchView.get()
             val transition = chain.args[1] as? RemoteTransition
             if (
@@ -270,9 +281,9 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             }
             chain.proceed()
         }
-        runCatching { installCloseSpringHook(context) }
+        runCatching { context.installHooks(tx) { installCloseSpringHook(context, it) } }
             .onFailure { context.logWarn("ホームへ閉じるバネのフックを設定できませんでした", it) }
-        runCatching { installConcurrentCloseOpenHooks(context) }
+        runCatching { context.installHooks(tx) { installConcurrentCloseOpenHooks(context, it) } }
             .onFailure { context.logWarn("ホームへ閉じる途中の同時起動フックを設定できませんでした", it) }
         context.logInfo("FjHome の並列起動とジェスチャーフックを有効化しました")
         return true
@@ -281,7 +292,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
     private fun parallelAnimationEnabled(context: HookContext): Boolean =
         !ParallelLaunchController.retired && TweaksConfig.parallelAnimationEnabled(context::isEnabled)
 
-    private fun installConcurrentCloseOpenHooks(context: HookContext) {
+    private fun installConcurrentCloseOpenHooks(context: HookContext, tx: HookTransaction) {
         val type = context.classLoader.loadClass("com.android.quickstep.AbsSwipeUpHandler")
         fun field(name: String): Field {
             var owner: Class<*>? = type
@@ -355,7 +366,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
 
         // 途中までしか登録できなかった場合も、純正の終了を保留するセッションを作らない。
         for (method in listOf(canceled, finished)) {
-            context.intercept(method) { chain ->
+            context.intercept(tx, method) { chain ->
                 chain.thisObject?.let { handler ->
                     reopen?.onHandlerEnded(handler, method == canceled)
                     closingTouch?.ended(handler, method == canceled)
@@ -364,7 +375,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                 chain.proceed()
             }
         }
-        context.intercept(finishHome) { chain ->
+        context.intercept(tx, finishHome) { chain ->
             val handler = chain.thisObject
             if (handler != null && ConcurrentCloseOpenController.isTracking(handler)) {
                 context.logInfo("CONCURRENT_CLOSE_OPEN_HOLD_HOME_FINISH")
@@ -372,7 +383,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             } else chain.proceed()
         }
 
-        context.intercept(appeared) { chain ->
+        context.intercept(tx, appeared) { chain ->
             val handler = chain.thisObject ?: return@intercept chain.proceed()
             @Suppress("UNCHECKED_CAST")
             val targets = chain.args.firstOrNull() as? Array<RemoteAnimationTarget>
@@ -428,6 +439,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
 
         runCatching {
             fun home(handler: Any) = (endTarget.invoke(gesture.get(handler)) as? Enum<*>)?.name == "HOME"
+            tx.addCleanup { closingTouch = null }
             closingTouch = ClosingIconTouchHook(
                 context, field("mInputConsumerProxy"), field("mContainer"),
                 closing = {
@@ -437,11 +449,11 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                 },
                 parallel = { parallelAnimationEnabled(context) },
                 sameTask = { handler, view -> reopen?.sameTouch(handler, view) == true },
-            ).also { it.install(type.getDeclaredMethod("onCalculateEndTarget"), ::home) }
+            ).also { it.install(type.getDeclaredMethod("onCalculateEndTarget"), ::home, tx) }
         }.onFailure { context.logWarn("ホームへ閉じる途中のアイコン押下フックを設定できませんでした", it) }
     }
 
-    private fun installCloseSpringHook(context: HookContext) {
+    private fun installCloseSpringHook(context: HookContext, tx: HookTransaction) {
         val loader = context.classLoader
         val rectAnim = loader.loadClass("com.android.quickstep.util.RectFSpringAnim")
         val start = rectAnim.getDeclaredMethod(
@@ -462,7 +474,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         val setStiffness = forceType.getMethod("setStiffness", Float::class.javaPrimitiveType)
         val setDamping = forceType.getMethod("setDampingRatio", Float::class.javaPrimitiveType)
 
-        context.intercept(start) { chain ->
+        context.intercept(tx, start) { chain ->
             // 純正の開始処理で各バネが生成されてから、初回描画の前に調整する。
             val result = chain.proceed()
             if (parallelAnimationEnabled(context)) {

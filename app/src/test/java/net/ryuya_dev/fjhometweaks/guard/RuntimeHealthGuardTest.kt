@@ -1,6 +1,7 @@
 package net.ryuya_dev.fjhometweaks.guard
 
 import java.io.IOException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,5 +71,26 @@ class RuntimeHealthGuardTest {
         assertEquals(Health.STOPPED, policy.update(normal, 60_000))
         assertEquals(Health.STOPPED, policy.update(normal, 89_999))
         assertEquals(Health.NORMAL, policy.update(normal, 90_000))
+    }
+
+    @Test fun repeatedStartDoesNotReplacePolicyOrScheduleAnotherMonitor() {
+        val scheduled = mutableListOf<Runnable>()
+        val scheduler = object : ScheduledThreadPoolExecutor(1) {
+            override fun execute(command: Runnable) {
+                scheduled.add(command)
+            }
+        }
+        val guard = RuntimeHealthGuard()
+        try {
+            guard.start(scheduler, { null }, initiallyStopped = true) {}
+            guard.start(scheduler, { null }, initiallyStopped = false) {}
+            assertEquals(1, scheduled.size)
+            assertTrue(guard.bypass)
+            guard.retire()
+            scheduled.single().run()
+            assertTrue(scheduler.queue.isEmpty())
+        } finally {
+            scheduler.shutdownNow()
+        }
     }
 }

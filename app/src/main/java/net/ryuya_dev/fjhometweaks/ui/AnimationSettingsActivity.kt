@@ -27,7 +27,7 @@ class AnimationSettingsActivity : AppCompatActivity() {
     private val rows = mutableMapOf<Field, Row>()
     private val listener = VectorServiceHolder.Listener(::render)
     private var editable = false
-    private var saving = false
+    private var pendingSaves = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -96,6 +96,8 @@ class AnimationSettingsActivity : AppCompatActivity() {
 
     override fun onStop() {
         VectorServiceHolder.detach(listener)
+        // この画面を離れた後の完了通知は届かないため、次の接続時は取得した値を使う。
+        pendingSaves = 0
         editor.stopTracking()
         super.onStop()
     }
@@ -175,7 +177,6 @@ class AnimationSettingsActivity : AppCompatActivity() {
         editable = result?.state?.allowsOperations == true && values != null
         resetButton.isEnabled = editable
         arrowsResetButton.isEnabled = editable
-        saving = false
         rows.values.forEach { it.slider.isEnabled = editable }
         status.setText(when {
             result == null -> R.string.vector_checking
@@ -201,8 +202,9 @@ class AnimationSettingsActivity : AppCompatActivity() {
         val previous = editor.confirmed
         val next = reset?.params ?: editor.preview
         // 前の書き込みが未完了なら、元の値へ戻す操作も保存する。
-        if (!editable || (reset == null && !saving && next == previous)) return
-        saving = true
+        val hasPendingSave = pendingSaves > 0
+        if (!editable || (reset == null && !hasPendingSave && next == previous)) return
+        ++pendingSaves
         VectorServiceHolder.edit(
             action = { prefs ->
                 val changes = if (reset == ResetProfile.OPTIMIZED) {
@@ -214,8 +216,9 @@ class AnimationSettingsActivity : AppCompatActivity() {
             },
             finishAfterDetach = true,
         ) { success ->
+            pendingSaves = (pendingSaves - 1).coerceAtLeast(0)
             // 保存直後に設定を再取得できなかった場合にも確定値を保持する。
-            if (!editable) {
+            if (!editable && pendingSaves == 0) {
                 editor.sync(if (success) next else previous)
                 bind()
             }
@@ -224,7 +227,9 @@ class AnimationSettingsActivity : AppCompatActivity() {
                 reset != null -> reset.message
                 else -> return@edit
             }
-            Snackbar.make(root, message, Snackbar.LENGTH_SHORT).show()
+            if (!isFinishing && !isDestroyed) {
+                Snackbar.make(root, message, Snackbar.LENGTH_SHORT).show()
+            }
         }
     }
 }
