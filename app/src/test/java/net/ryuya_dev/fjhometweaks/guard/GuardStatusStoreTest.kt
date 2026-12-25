@@ -18,4 +18,12 @@ class GuardStatusStoreTest {
         assertTrue(snapshot.isActiveBlocked(140, 12L))
         assertFalse(snapshot.isActiveBlocked(140, 13L))
     }
+
+    @Test fun snapshotReadNeverWaitsForTheWriterMonitor() {
+        val reader = java.util.concurrent.FutureTask { GuardStatusStore.readSnapshot() }
+        synchronized(GuardStatusStore) {
+            kotlin.concurrent.thread(isDaemon = true) { reader.run() }
+            assertFalse(reader.get(2, java.util.concurrent.TimeUnit.SECONDS).hasReport)
+        }
+    }
 }

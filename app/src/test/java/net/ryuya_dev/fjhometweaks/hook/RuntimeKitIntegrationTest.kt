@@ -16,7 +16,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
+import net.ryuya_dev.fjhometweaks.dex.DexFeatureCache
+import net.ryuya_dev.fjhometweaks.guard.Health
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
+import net.ryuya_dev.fjhometweaks.guard.VectorSafetyGate
+import org.luckypray.dexkit.DexKitBridge
 import net.ryuya_dev.fjhometweaks.guard.ServerGeneration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -238,5 +242,130 @@ class RuntimeKitIntegrationTest {
         assertTrue(module.onHotReloading(saving { assertEquals(0, calls) }))
         assertEquals(1, calls)
         assertEquals(0, pending.unhookAll())
+    }
+
+    @Test fun cancelledScanAndPartialRegistrationResumeOnlyRemainingFeatures() {
+        var server: ServerGeneration? = normal
+        val module = FjHomeTweaksModule { server }
+        val health = module.field("health").get(module) as RuntimeHealthGuard
+        val worker = module.field("dexWorker").get(module) as ExecutorService
+        val framework = proxy<XposedInterface> { _, method, _ -> error(method.name) }
+        val context = HookContext(framework, loader, null, health)
+        val prefs = proxy<SharedPreferences> { _, method, _ ->
+            check(method.name == "getString")
+            null
+        }
+        module.field("observedPrefs").set(module, prefs)
+        val listener = module.field("safetyListener").get(module) as SharedPreferences.OnSharedPreferenceChangeListener
+        fun changeServer(next: ServerGeneration?) {
+            server = next
+            listener.onSharedPreferenceChanged(prefs, VectorSafetyGate.KEY)
+        }
+        val scans = mutableListOf<List<String>>()
+        val installed = mutableListOf<String>()
+        var ready = 0
+        fun feature(id: String) = object : FjHomeFeatureHook {
+            override val featureId = id
+            override fun scanDexBindings(bridge: DexKitBridge) = error("ネイティブ解析は不要です")
+            override fun install(context: HookContext, dexBindings: Map<String, String>): Boolean {
+                installed += id
+                if (id == "first") changeServer(null)
+                return true
+            }
+        }
+        val work = module.Initialization(
+            0, context, DexFeatureCache.TargetInfo(null, null, "test"), listOf(feature("first"), feature("second")),
+            resolve = { hooks, _, active ->
+                scans += hooks.map { it.featureId }
+                if (scans.size == 1) changeServer(null)
+                check(active() == (scans.size != 1))
+                emptyMap()
+            },
+        ) { ready++ }
+        fun drain() = worker.submit {}.get(5, TimeUnit.SECONDS)
+        try {
+            synchronized(module) { assertTrue(work.start()) }
+            drain()
+            assertTrue(health.bypass)
+            assertTrue(installed.isEmpty())
+            assertNotNull(module.field("pendingInitialization").get(module))
+            changeServer(normal)
+            drain()
+            assertTrue(health.bypass)
+            assertEquals(listOf("first"), installed)
+            assertEquals(0, ready)
+            changeServer(normal)
+            drain()
+            changeServer(normal)
+            drain()
+            assertFalse(health.bypass)
+            assertEquals(listOf("first", "second"), installed)
+            assertEquals(listOf(listOf("first", "second"), listOf("first", "second"), listOf("second")), scans)
+            assertEquals(1, ready)
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun vectorStopRestoresSystemUiUntilBothStopConditionsClear() {
+        var server: ServerGeneration? = normal
+        val module = FjHomeTweaksModule { server }
+        val systemUi = SystemUiParallelAnimFeatureHook()
+        var enabled = true
+        val restore = { enabled = false }
+        val resume = {
+            enabled = true
+            true
+        }
+        fun setSupport(name: String, value: Any) {
+            systemUi.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(systemUi, value)
+        }
+        setSupport("restoreSupport", restore)
+        setSupport("updateSupport", resume)
+        module.field("systemUiHook").set(module, systemUi)
+        val prefs = proxy<SharedPreferences> { _, method, _ ->
+            check(method.name == "getString")
+            null
+        }
+        module.field("observedPrefs").set(module, prefs)
+        val listener = module.field("safetyListener").get(module) as SharedPreferences.OnSharedPreferenceChangeListener
+        fun notifyChange() = listener.onSharedPreferenceChanged(prefs, VectorSafetyGate.KEY)
+        val health = module.field("health").get(module) as RuntimeHealthGuard
+        val status = health.javaClass.getDeclaredField("status").apply { isAccessible = true }
+        server = null
+        notifyChange()
+        assertTrue(health.bypass)
+        assertFalse(enabled)
+        status.set(health, Health.STOPPED)
+        server = normal
+        notifyChange()
+        assertFalse(enabled)
+        status.set(health, Health.NORMAL)
+        notifyChange()
+        assertTrue(enabled)
+        assertFalse(health.bypass)
+    }
+
+    @Test fun bypassStillCleansUpLockedCanvasAndProceedsOnce() {
+        lateinit var dispatch: XposedInterface.Hooker
+        val builder = proxy<XposedInterface.HookBuilder> { _, _, args ->
+            dispatch = args[0] as XposedInterface.Hooker
+            oldHandle {}
+        }
+        val framework = proxy<XposedInterface> { _, _, _ -> builder }
+        val health = RuntimeHealthGuard()
+        val context = HookContext(framework, loader, null, health)
+        val events = mutableListOf<String>()
+        context.intercept(String::class.java.getDeclaredMethod("isEmpty"), onBypass = {
+            events += "remove"
+            error("後処理の例外")
+        }) { error("停止中に通常の処理を呼びました") }
+        health.vectorBlocked = true
+        val chain = proxy<XposedInterface.Chain> { _, method, _ ->
+            events += method.name
+            "original"
+        }
+        assertEquals("original", dispatch.intercept(chain))
+        assertEquals(listOf("remove", "proceed"), events)
     }
 }

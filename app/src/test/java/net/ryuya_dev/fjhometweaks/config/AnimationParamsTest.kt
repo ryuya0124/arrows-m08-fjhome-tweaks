@@ -48,7 +48,7 @@ class AnimationParamsTest {
     }
 
     @Test fun everyFieldClampsAndRejectsNonFiniteValues() {
-        val base = defaults.copy(openIconFadeStart = 0f)
+        val base = defaults.copy(openIconFadeStart = 0f, openDurationMs = 800)
         for (field in Field.entries) {
             val low = field.update(base, -100f).sanitized()
             val high = field.update(base, 2000f).sanitized()
@@ -82,7 +82,7 @@ class AnimationParamsTest {
             Field.WINDOW_ALPHA.key to 601,
             Field.HOME_SCALE.key to 0.83f,
         )
-        assertEquals(defaults.copy(openHomeScale = 0.83f, openWindowAlphaDurationMs = 600),
+        assertEquals(defaults.copy(openHomeScale = 0.83f, openWindowAlphaDurationMs = defaults.openDurationMs),
             AnimationParams.fromMap(values))
         val unavailable = proxy<SharedPreferences> { _, _, _ -> error("切断") }
         assertEquals(defaults, AnimationParams.fromPreferences(unavailable))
@@ -128,4 +128,12 @@ class AnimationParamsTest {
         Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { instance, method, args ->
             call(instance, method.name, args ?: emptyArray())
         } as T
+
+    @Test fun windowAlphaCannotOutlastOpeningAfterLoadingOrShortening() {
+        val loaded = AnimationParams.fromMap(mapOf(Field.DURATION.key to 150, Field.WINDOW_ALPHA.key to 600))
+        assertEquals(150, loaded.openWindowAlphaDurationMs)
+        val shortened = defaults.copy(openDurationMs = 10, openWindowAlphaDurationMs = 601).sanitized()
+        assertEquals(loaded, shortened)
+        assertEquals(loaded, loaded.sanitized())
+    }
 }

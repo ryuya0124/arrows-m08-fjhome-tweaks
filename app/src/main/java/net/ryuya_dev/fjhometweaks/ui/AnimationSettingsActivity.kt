@@ -159,10 +159,14 @@ class AnimationSettingsActivity : AppCompatActivity() {
 
         fun show(params: AnimationParams) {
             val value = field.read(params).toFloat()
-            if (value == shownValue) return
-            shownValue = value
-            val tick = ((value - field.minimum) / field.step).roundToInt().coerceIn(0, steps).toFloat()
+            val maxTick = if (field == Field.WINDOW_ALPHA) {
+                ((params.openDurationMs - field.minimum) / field.step).roundToInt().coerceIn(1, steps)
+            } else steps
+            val tick = ((value - field.minimum) / field.step).roundToInt().coerceIn(0, maxTick).toFloat()
+            if (slider.valueTo != maxTick.toFloat()) slider.valueTo = maxTick.toFloat()
             if (slider.value != tick) slider.value = tick
+            if (shownValue == value) return
+            shownValue = value
             display.text = format(value)
         }
     }
@@ -206,20 +210,18 @@ class AnimationSettingsActivity : AppCompatActivity() {
         if (!editable || (reset == null && !hasPendingSave && next == previous)) return
         ++pendingSaves
         VectorServiceHolder.edit(
-            action = { prefs ->
-                val changes = if (reset == ResetProfile.OPTIMIZED) {
-                    AnimationParams.clearFrom(prefs.edit())
-                } else {
-                    next.writeTo(prefs.edit())
+            changes = {
+                Field.entries.associate { field ->
+                    field.key to if (reset == ResetProfile.OPTIMIZED) null else field.read(next)
                 }
-                check(changes.commit())
             },
             finishAfterDetach = true,
         ) { success ->
             pendingSaves = (pendingSaves - 1).coerceAtLeast(0)
-            // 保存直後に設定を再取得できなかった場合にも確定値を保持する。
-            if (!editable && pendingSaves == 0) {
-                editor.sync(if (success) next else previous)
+            // 先行する保存の応答では、後続の編集やドラッグ中のプレビューを上書きしない。
+            if (success) editor.confirmSaved(next)
+            if (pendingSaves == 0 && !editor.tracking) {
+                editor.sync(editor.confirmed)
                 bind()
             }
             val message = when {

@@ -34,7 +34,13 @@ internal data class WallpaperBitmapKey(
     val generationId: Int,
     val width: Int,
     val height: Int,
-)
+    // 呼び出し側が描画直後に Rect を再利用しても、同じ切り出しを再現できる。
+    val source: WallpaperCropSourceRect = WallpaperCropSourceRect(0, 0, width, height),
+) {
+    fun cropFor(targetWidth: Int, targetHeight: Int) = WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+        source.left, source.top, source.right, source.bottom, targetWidth, targetHeight,
+    )
+}
 
 /**
  * ライブ壁紙のサーフェスサイズ変更（横向き↔縦向き回転など）に伴う一時的な黒塗りフレームを
@@ -91,6 +97,11 @@ internal class WallpaperResizeCachePolicy(
         fallbackDeadlineMs = 0L
         blackFallbackStreakStartMs = 0L
     }
+
+    /** 黒塗り用の救済期間とは分け、回転後の再デコードを待つ間だけ旧画像を許す。 */
+    fun mayReplaceStretchedDraw(width: Int, height: Int, nowMs: Long) =
+        lastSurfaceWidth == width && lastSurfaceHeight == height && fallbackDeadlineMs > 0L &&
+            nowMs in (fallbackDeadlineMs - fallbackWindowMs)..fallbackDeadlineMs
 
     /**
      * `drawBitmap` が呼ばれず `drawColor` 等のみで終了したフレームに対して、

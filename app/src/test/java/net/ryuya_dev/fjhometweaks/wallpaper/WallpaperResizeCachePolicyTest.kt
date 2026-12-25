@@ -326,4 +326,27 @@ class WallpaperResizeCachePolicyTest {
         policy.onRealBitmapDrawn(2400, 1080)
         assertTrue(policy.shouldUseFallback(2400, 1080, 6100L, true))
     }
+
+    @Test fun stretchedImagesUsePreviousWallpaperOnlyDuringResizeGracePeriod() {
+        val policy = WallpaperResizeCachePolicy(500)
+        policy.onRealBitmapDrawn(100, 200)
+        assertFalse(policy.mayReplaceStretchedDraw(100, 200, 1000))
+        policy.onSurfaceChanged(200, 100, 1000)
+        assertTrue(policy.mayReplaceStretchedDraw(200, 100, 1500))
+        assertFalse(policy.mayReplaceStretchedDraw(100, 200, 1200))
+        policy.onFrameStarted(200, 100, 1501)
+        assertFalse(policy.mayReplaceStretchedDraw(200, 100, 1501))
+        policy.onSurfaceChanged(100, 200, 2000)
+        policy.onRealBitmapDrawn(100, 200)
+        assertTrue(policy.shouldUseFallback(100, 200, 2010, isOpaqueBlackColor = true))
+        assertFalse(policy.mayReplaceStretchedDraw(100, 200, 2010))
+    }
+
+    @Test fun distinctRegionsOfSameBitmapKeepTheirOffsetsForReplay() {
+        val left = WallpaperBitmapKey(42, 3, 400, 300, WallpaperCropSourceRect(0, 50, 200, 250))
+        val right = left.copy(source = WallpaperCropSourceRect(200, 50, 400, 250))
+        assertEquals(2, setOf(left, right).size)
+        assertEquals(WallpaperCropSourceRect(50, 50, 150, 250), left.cropFor(100, 200))
+        assertEquals(WallpaperCropSourceRect(250, 50, 350, 250), right.cropFor(100, 200))
+    }
 }

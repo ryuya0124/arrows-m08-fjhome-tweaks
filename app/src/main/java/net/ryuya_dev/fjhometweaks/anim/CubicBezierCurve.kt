@@ -16,9 +16,20 @@ internal class CubicBezierCurve(x1: Float, y1: Float, x2: Float, y2: Float) {
 
     fun slope(u: Float): Float {
         if (!u.isFinite()) return 0f
-        val a = x.solve(u.unit())
-        return (y.derivative(a) / x.derivative(a).coerceAtLeast(1e-6))
-            .coerceIn(-100.0, 100.0).toFloat()
+        return slopeAt(x.solve(u.unit()))
+    }
+
+    private fun parameter(u: Float) = x.solve(u.unit())
+    private fun positionAt(t: Double) = y.value(t).toFloat()
+
+    private fun slopeAt(t: Double) =
+        (y.derivative(t) / x.derivative(t).coerceAtLeast(1e-6)).coerceIn(-100.0, 100.0).toFloat()
+
+    /** 位置と速度の計算で同じ媒介変数を使い、毎フレームの探索と結果の割り当てを減らす。 */
+    inline fun sampleAndSlope(u: Float, consume: (Float, Float) -> Unit) {
+        if (!u.isFinite()) return consume(0f, 0f)
+        val t = parameter(u)
+        consume(positionAt(t), slopeAt(t))
     }
 
     fun inverse(p: Float): Float {

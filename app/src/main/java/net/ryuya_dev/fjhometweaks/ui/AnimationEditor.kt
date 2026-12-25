@@ -18,6 +18,11 @@ internal class AnimationEditor {
         preview = snapshot
     }
 
+    /** 保存待ちの間に次のドラッグが始まっても、比較対象だけは保存済みの値に進める。 */
+    fun confirmSaved(params: AnimationParams) {
+        confirmed = params
+    }
+
     fun startTracking() {
         tracking = true
     }

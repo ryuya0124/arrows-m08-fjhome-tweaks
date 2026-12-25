@@ -19,12 +19,22 @@ apk=${1:-"$root/app/build/outputs/apk/release/app-release.apk"}
 
 # 欠けた値を区別できるように区切りを残し、数値の桁あふれや八進数解釈を避ける。
 restarted=false
+initial_count=
+initial_elapsed=
 check_generation() {
     if [[ $1 =~ ^[0-9]+$ && ! $1 =~ ^0*[0-2]$ ]] ||
        [[ $2 =~ ^[0-9]+$ && ! $2 =~ ^0*([0-9]{1,5}|[12][0-9]{5})$ ]]; then
         restarted=true
     fi
-    [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ && $restarted == false ]]
+    [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ && $restarted == false ]] || return 1
+    if [[ -z $initial_count ]]; then
+        initial_count=$1
+        initial_elapsed=$2
+    elif [[ $1 != "$initial_count" || $2 != "$initial_elapsed" ]]; then
+        restarted=true
+        return 1
+    fi
+    return 0
 }
 
 startup=$(adb -s "$serial" shell 'echo "$(getprop sys.system_server.start_count) $(getprop sys.system_server.start_elapsed)"') || startup=

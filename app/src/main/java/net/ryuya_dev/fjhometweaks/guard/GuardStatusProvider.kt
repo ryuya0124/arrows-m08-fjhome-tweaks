@@ -26,7 +26,7 @@ class GuardStatusProvider : ContentProvider() {
         enforceCallerAuthorized(ctx)
 
         if (method == METHOD_REPORT_GUARD && extras != null) {
-            GuardStatusStore.saveReport(
+            val saved = GuardStatusStore.saveReport(
                 context = ctx,
                 blocked = extras.getBoolean(KEY_BLOCKED, false),
                 strikes = extras.getInt(KEY_STRIKES, 0),
@@ -34,7 +34,7 @@ class GuardStatusProvider : ContentProvider() {
                 resetEpoch = extras.getLong(KEY_RESET_EPOCH, 0L),
                 resolverSource = extras.getString(KEY_RESOLVER_SOURCE, ""),
             )
-            return Bundle()
+            return Bundle().apply { putBoolean(KEY_SAVED, saved) }
         }
         return null
     }
@@ -62,6 +62,7 @@ class GuardStatusProvider : ContentProvider() {
 
     companion object {
         const val METHOD_REPORT_GUARD = "report_guard"
+        const val KEY_SAVED = "saved"
         const val KEY_BLOCKED = "blocked"
         const val KEY_STRIKES = "strikes"
         const val KEY_MODULE_VERSION = "module_version"

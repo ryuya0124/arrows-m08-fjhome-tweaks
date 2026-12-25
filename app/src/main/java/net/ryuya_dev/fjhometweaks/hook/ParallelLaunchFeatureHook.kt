@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.appwidget.AppWidgetHostView
 import android.content.Context
 import android.content.Intent
+import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
@@ -22,6 +23,7 @@ import io.github.libxposed.api.XposedInterface.Invoker
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.anim.ConcurrentCloseOpenController
 import net.ryuya_dev.fjhometweaks.anim.ParallelLaunchController
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
@@ -165,31 +167,25 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         }.onFailure { context.logWarn("同時起動時の起動保留を回避するフックを設定できませんでした", it) }
 
         fun findIconAt(rootView: View, rawX: Float, rawY: Float): Pair<View, Rect>? {
-            if (
-                !rootView.isShown ||
-                    rootView.alpha <= 0f ||
-                    rootView is AppWidgetHostView ||
-                    taskView.isInstance(rootView)
-            )
-                return null
-            if (bubble.isInstance(rootView)) {
-                val visible = Rect()
-                if (
-                    rootView.getLocalVisibleRect(visible) &&
-                        RectF(screenRect(rootView, visible)).contains(rawX, rawY)
-                ) {
-                    val icon = iconRect(rootView, bubble, boundsMethod, iconMethod)
-                    if (!icon.isEmpty) return rootView to icon
-                }
-            }
-            if (rootView is ViewGroup) {
-                for (index in rootView.childCount - 1 downTo 0) {
-                    findIconAt(rootView.getChildAt(index), rawX, rawY)?.let {
-                        return it
+            val scratch = IconBounds()
+            fun search(view: View): Pair<View, Rect>? {
+                if (!view.isShown || view.alpha <= 0f || view is AppWidgetHostView || taskView.isInstance(view))
+                    return null
+                if (bubble.isInstance(view) && view.getLocalVisibleRect(scratch.local)) {
+                    val hit = scratch.screenRect(view)
+                    if (rawX >= hit.left && rawX < hit.right && rawY >= hit.top && rawY < hit.bottom) {
+                        val icon = iconRect(view, bubble, boundsMethod, iconMethod, scratch)
+                        if (!icon.isEmpty) return view to icon
                     }
                 }
+                if (view is ViewGroup) {
+                    for (index in view.childCount - 1 downTo 0) {
+                        search(view.getChildAt(index))?.let { return it }
+                    }
+                }
+                return null
             }
-            return null
+            return search(rootView)
         }
 
         val originalInput = context.xposed.getInvoker(input).setType(Invoker.Type.ORIGIN)
@@ -253,7 +249,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                                 ConcurrentCloseOpenController.recordPendingLaunch(view, rect)
                                 if (ParallelLaunchController.hasActiveSession()) {
                                     ParallelLaunchController.recordPendingLaunch(view, rect)
-                                    context.logInfo(
+                                    if (BuildConfig.DEBUG) context.logInfo(
                                         "PARALLEL_LAUNCH_SWITCH_DISPATCHED view=${view.javaClass.simpleName} rect=$rect"
                                     )
                                 } else if (ParallelLaunchController.canAttach())
@@ -270,7 +266,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                                         transition.setRemoteTransition(
                                             ParallelTransitionBridge.wrap(original, runner)
                                         )
-                                        context.logInfo(
+                                        if (BuildConfig.DEBUG) context.logInfo(
                                             "PARALLEL_LAUNCH_ATTACHED view=${view.javaClass.simpleName} rect=$rect"
                                         )
                                     }
@@ -364,6 +360,18 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         val canceled = type.getMethod("onRecentsAnimationCanceled", HashMap::class.java)
         val finished = type.getMethod("onRecentsAnimationFinished", controller.type)
 
+        fun home(handler: Any) = (endTarget.invoke(gesture.get(handler)) as? Enum<*>)?.name == "HOME"
+        val calculate = type.getDeclaredMethod("onCalculateEndTarget")
+        context.intercept(tx, calculate) { chain ->
+            val owner = chain.thisObject?.takeIf { runCatching { home(it) }.getOrDefault(false) }
+            ConcurrentCloseOpenController.beginGesture(owner)
+            chain.proceed()
+        }
+        context.intercept(tx, type.getDeclaredMethod("invalidateHandler")) { chain ->
+            chain.thisObject?.let(ConcurrentCloseOpenController::invalidateGesture)
+            chain.proceed()
+        }
+
         // 途中までしか登録できなかった場合も、純正の終了を保留するセッションを作らない。
         for (method in listOf(canceled, finished)) {
             context.intercept(tx, method) { chain ->
@@ -378,7 +386,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         context.intercept(tx, finishHome) { chain ->
             val handler = chain.thisObject
             if (handler != null && ConcurrentCloseOpenController.isTracking(handler)) {
-                context.logInfo("CONCURRENT_CLOSE_OPEN_HOLD_HOME_FINISH")
+                if (BuildConfig.DEBUG) context.logInfo("CONCURRENT_CLOSE_OPEN_HOLD_HOME_FINISH")
                 null
             } else chain.proceed()
         }
@@ -403,11 +411,13 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                             return@runCatching false
 
                         val closingId = topTask.invoke(gestureState) as? Int ?: return@runCatching false
-                        val phase = if (ConcurrentCloseOpenController.isTracking(handler)) "tracking" else "closing"
-                        for (target in targets) {
-                            context.logInfo(
-                                "CONCURRENT_TARGET closingId=$closingId targetId=${target.taskId} mode=${target.mode} handler=$phase"
-                            )
+                        if (BuildConfig.DEBUG) {
+                            val phase = if (ConcurrentCloseOpenController.isTracking(handler)) "tracking" else "closing"
+                            for (target in targets) {
+                                context.logInfo(
+                                    "CONCURRENT_TARGET closingId=$closingId targetId=${target.taskId} mode=${target.mode} handler=$phase"
+                                )
+                            }
                         }
                         val finish = TransitionFinish(
                             original = { originalFinishHome.invoke(handler) },
@@ -438,7 +448,6 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         }
 
         runCatching {
-            fun home(handler: Any) = (endTarget.invoke(gesture.get(handler)) as? Enum<*>)?.name == "HOME"
             tx.addCleanup { closingTouch = null }
             closingTouch = ClosingIconTouchHook(
                 context, field("mInputConsumerProxy"), field("mContainer"),
@@ -449,7 +458,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                 },
                 parallel = { parallelAnimationEnabled(context) },
                 sameTask = { handler, view -> reopen?.sameTouch(handler, view) == true },
-            ).also { it.install(type.getDeclaredMethod("onCalculateEndTarget"), ::home, tx) }
+            ).also { it.install(calculate, ::home, tx) }
         }.onFailure { context.logWarn("ホームへ閉じる途中のアイコン押下フックを設定できませんでした", it) }
     }
 
@@ -490,7 +499,7 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
                         setDamping.invoke(force, damping)
                         applied = true
                     }
-                    if (applied) context.logInfo("PARALLEL_CLOSE_SPRING_TUNED")
+                    if (BuildConfig.DEBUG && applied) context.logInfo("PARALLEL_CLOSE_SPRING_TUNED")
                 }.onFailure { context.logWarn("ホームへ閉じるバネの調整に失敗しました", it) }
             }
             result
@@ -502,10 +511,13 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
         bubble: Class<*>,
         boundsMethod: Method?,
         iconMethod: Method?,
+        scratch: IconBounds = IconBounds(),
     ): Rect {
-        val local = Rect(0, 0, view.width, view.height)
+        val local = scratch.local
+        local.set(0, 0, view.width, view.height)
         if (bubble.isInstance(view)) {
-            val bounds = Rect()
+            val bounds = scratch.bounds
+            bounds.setEmpty()
             boundsMethod?.invoke(view, bounds)
             if (bounds.isEmpty) {
                 val icon = (iconMethod?.invoke(view) as? Drawable)?.bounds
@@ -521,20 +533,29 @@ class ParallelLaunchFeatureHook : FjHomeFeatureHook {
             }
             if (!bounds.isEmpty) local.set(bounds)
         }
-        return screenRect(view, local)
+        return scratch.screenRect(view)
     }
 
-    private fun screenRect(view: View, local: Rect): Rect {
-        // 親ビューのスクロール・拡縮とウィンドウの画面上の位置を反映する。
-        val matrix = android.graphics.Matrix()
-        view.transformMatrixToGlobal(matrix)
-        val mapped = RectF(local)
-        matrix.mapRect(mapped)
-        val origin = floatArrayOf(0f, 0f)
-        matrix.mapPoints(origin)
-        val onScreen = IntArray(2)
-        view.getLocationOnScreen(onScreen)
-        mapped.offset(onScreen[0] - origin[0], onScreen[1] - origin[1])
-        return Rect().also(mapped::round)
+    /** 探索ごとに一組だけ用意する。命中時に結果を返した後は再利用しない。 */
+    private class IconBounds {
+        val local = Rect()
+        val bounds = Rect()
+        private val matrix = Matrix()
+        private val mapped = RectF()
+        private val origin = FloatArray(2)
+        private val onScreen = IntArray(2)
+
+        fun screenRect(view: View): Rect {
+            matrix.reset()
+            view.transformMatrixToGlobal(matrix)
+            mapped.set(local)
+            matrix.mapRect(mapped)
+            origin.fill(0f)
+            matrix.mapPoints(origin)
+            view.getLocationOnScreen(onScreen)
+            mapped.offset(onScreen[0] - origin[0], onScreen[1] - origin[1])
+            mapped.round(bounds)
+            return bounds
+        }
     }
 }

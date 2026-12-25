@@ -44,11 +44,17 @@ object DexFeatureCache {
     data class TargetInfo(
         val apkPath: String?,
         val deviceProtectedDataDir: String?,
-        val dataDir: String?,
         val processName: String?,
         val hostVersionCode: Long = 0L,
         val splitSourceDirs: List<String> = emptyList(),
-    )
+    ) {
+        val hostSignature by lazy {
+            CrashGuard.hostSignatureForApk(apkPath, hostVersionCode, splitSourceDirs.toTypedArray())
+        }
+        internal val cacheFile by lazy { appCacheFile(this) }
+        // 同一世代の即時登録と解析ワーカーで、初回読込時の内容を共有する。
+        internal val properties by lazy { cacheFile?.let(::readProperties) }
+    }
 
     /** モジュール APK 情報を登録し、ホストプロセス内から `libdexkit.so` を安全にロード可能にする。 */
     fun configureModule(info: ApplicationInfo?) {
@@ -59,12 +65,21 @@ object DexFeatureCache {
      * キャッシュからのみ高速にバインディングを読み取る（DexKit 解析は一切実行しない）。
      * メインスレッドをブロックせず起動時フック適用を行うために利用する。
      */
-    fun readCachedFeature(featureId: String, target: TargetInfo): CachedEntry? {
-        val apk = target.apkPath?.let(::File)?.takeIf { it.isFile && it.canRead() } ?: return null
-        val key = buildCacheKey(featureId, apk, target)
-        memoryCache[key]?.let { return it }
-        val cacheFile = appCacheFile(target) ?: return null
-        return readDiskEntry(cacheFile, key)?.also { memoryCache[key] = it }
+    fun readCachedFeature(featureId: String, target: TargetInfo): CachedEntry? =
+        readCachedFeatures(listOf(featureId), target)[featureId]
+
+    fun readCachedFeatures(featureIds: Collection<String>, target: TargetInfo): Map<String, CachedEntry> {
+        if (featureIds.isEmpty()) return emptyMap()
+        val apk = target.apkPath?.let(::File) ?: return emptyMap()
+        if (!apk.isFile || !apk.canRead() || target.cacheFile == null) return emptyMap()
+        return buildMap {
+            for (id in featureIds) {
+                val key = buildCacheKey(id, target)
+                val cached = memoryCache[key] ?: decodeEntry(target.properties?.getProperty(key))
+                    ?.also { memoryCache[key] = it }
+                if (cached != null) put(id, cached)
+            }
+        }
     }
 
     /**
@@ -103,18 +118,14 @@ object DexFeatureCache {
             return resolved
         }
 
-        val cacheFile = appCacheFile(target)
+        val cacheFile = target.cacheFile ?: return resolved
         val cacheKeys = LinkedHashMap<String, String>()
         val missedFeatures = ArrayList<String>()
 
+        val cachedFeatures = readCachedFeatures(scanners.keys, target)
         for (featureId in scanners.keys) {
-            val key = buildCacheKey(featureId, apk, target)
-            cacheKeys[featureId] = key
-
-            val cached =
-                memoryCache[key]
-                    ?: cacheFile?.let { readDiskEntry(it, key) }?.also { memoryCache[key] = it }
-
+            cacheKeys[featureId] = buildCacheKey(featureId, target)
+            val cached = cachedFeatures[featureId]
             if (cached != null) {
                 if (cached.ready) {
                     resolved[featureId] = cached.bindings
@@ -172,7 +183,7 @@ object DexFeatureCache {
 
         // 最後の解析中に失効した世代の結果は、メモリにもディスクにも公開しない。
         if (newDiskEntries.isNotEmpty() && active()) {
-            if (cacheFile != null) writeDiskEntries(cacheFile, newDiskEntries)
+            writeDiskEntries(cacheFile, newDiskEntries)
             memoryCache.putAll(newDiskEntries)
         }
 
@@ -236,25 +247,14 @@ object DexFeatureCache {
         val baseFilesDir =
             CrashGuard.resolveDeviceProtectedFilesDir(
                 deviceProtectedDataDir = target.deviceProtectedDataDir,
-                dataDir = target.dataDir,
             ) ?: return null
         val dir = File(baseFilesDir, CrashGuard.GUARD_DIR_NAME)
         val sanitized = CrashGuard.sanitizeProcessName(target.processName)
         return File(dir, "dexkit_$sanitized.properties")
     }
 
-    private fun buildCacheKey(featureId: String, apk: File, target: TargetInfo): String {
-        val fingerprint = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()
-        val splitSig =
-            target.splitSourceDirs
-                .filter { it.isNotBlank() }
-                .sorted()
-                .joinToString(",") { path ->
-                    val file = File(path)
-                    if (file.isFile) "$path:${file.length()}:${file.lastModified()}" else path
-                }
-        return "$featureId|$CACHE_SCHEMA_VERSION|${BuildConfig.VERSION_CODE}|$fingerprint|${Build.VERSION.SDK_INT}|${target.hostVersionCode}|${apk.path}|${apk.length()}|${apk.lastModified()}|$splitSig"
-    }
+    private fun buildCacheKey(featureId: String, target: TargetInfo): String =
+        "$featureId|$CACHE_SCHEMA_VERSION|${BuildConfig.VERSION_CODE}|${target.hostSignature}"
 
     private fun encodeEntry(entry: CachedEntry): String = buildString {
         append(if (entry.ready) STATE_READY else STATE_MISSING)
@@ -277,12 +277,12 @@ object DexFeatureCache {
         return CachedEntry(ready = state == STATE_READY, bindings = bindings)
     }
 
-    private fun readDiskEntry(cacheFile: File, key: String): CachedEntry? {
+    private fun readProperties(cacheFile: File): Properties? {
         if (!cacheFile.isFile) return null
         return runCatching {
                 val props = Properties()
                 FileInputStream(cacheFile).use { props.load(it) }
-                decodeEntry(props.getProperty(key))
+                props
             }
             .onFailure { error ->
                 Log.w(TweaksConfig.LOG_TAG, "DEXKIT_CACHE_READ_FAILED file=${cacheFile.path}", error)

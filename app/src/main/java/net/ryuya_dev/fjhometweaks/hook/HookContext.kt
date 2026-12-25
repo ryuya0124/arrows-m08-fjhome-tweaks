@@ -26,6 +26,7 @@ class HookContext(
 ) {
     @Volatile private var remotePrefs: SharedPreferences? = remotePrefs
     private var closed = false
+    private var deoptScheduled = false
     @Volatile private var restore = TweaksConfig.DEFAULT_RESTORE_OPEN_ANIMATION
     @Volatile private var parallel = TweaksConfig.DEFAULT_PARALLEL_LAUNCH_ANIMATION
     @Volatile private var wallpaper = TweaksConfig.DEFAULT_MPW_RESIZE_FIX
@@ -82,14 +83,26 @@ class HookContext(
         }
     }
 
-    internal fun intercept(tx: HookTransaction, method: Method, hooker: XposedInterface.Hooker) =
-        tx.addHook(intercept(method, hooker))
+    internal fun intercept(
+        tx: HookTransaction,
+        method: Method,
+        onBypass: ((XposedInterface.Chain) -> Unit)? = null,
+        hooker: XposedInterface.Hooker,
+    ) = tx.addHook(intercept(method, onBypass, hooker))
 
     /** 全フックで引数の取得や設定の参照より先に停止状態を確認する。 */
-    fun intercept(method: Method, hooker: XposedInterface.Hooker): XposedInterface.HookHandle {
+    fun intercept(
+        method: Method,
+        onBypass: ((XposedInterface.Chain) -> Unit)? = null,
+        hooker: XposedInterface.Hooker,
+    ): XposedInterface.HookHandle {
         val handle = xposed.hook(method).intercept { chain ->
             hotReloadGate.invoke(chain) {
-                if (health.bypass) chain.proceed() else hooker.intercept(chain)
+                if (health.bypass) {
+                    // 停止直前に取得済みの描画参照だけは解放し、元の呼び出しを必ず通す。
+                    if (onBypass != null) runCatching { onBypass(chain) }
+                    chain.proceed()
+                } else hooker.intercept(chain)
             }
         }
         try {
@@ -116,8 +129,11 @@ class HookContext(
     }
 
     /** 登録済みのフックを呼び出す側の最適化を非同期で解除する。 */
+    @Synchronized
     fun scheduleDeopt(context: Context) {
-        if (!health.bypass) deoptSession?.scheduleCallGraph(context)
+        if (closed || health.bypass || deoptScheduled) return
+        deoptSession?.scheduleCallGraph(context)
+        deoptScheduled = true
     }
 
     fun isEnabled(key: String, defaultValue: Boolean): Boolean =

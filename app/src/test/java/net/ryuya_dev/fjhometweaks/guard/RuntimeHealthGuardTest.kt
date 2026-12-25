@@ -93,4 +93,24 @@ class RuntimeHealthGuardTest {
             scheduler.shutdownNow()
         }
     }
+
+    @Test fun vectorAndMemoryStopsRecoverIndependentlyWithoutFastVectorPolling() {
+        val guard = RuntimeHealthGuard()
+        val scheduler = object : ScheduledThreadPoolExecutor(1) {
+            override fun execute(command: Runnable) = Unit
+        }
+        try {
+            guard.start(scheduler, { null }, initiallyStopped = true) {}
+            assertEquals(2L, guard.intervalSeconds)
+            guard.vectorBlocked = true
+            guard.vectorBlocked = true
+            assertEquals(1, guard.pauses)
+            assertEquals(10L, guard.intervalSeconds)
+            guard.vectorBlocked = false
+            assertTrue(guard.memoryStopped && guard.bypass)
+            assertEquals(2L, guard.intervalSeconds)
+        } finally {
+            scheduler.shutdownNow()
+        }
+    }
 }

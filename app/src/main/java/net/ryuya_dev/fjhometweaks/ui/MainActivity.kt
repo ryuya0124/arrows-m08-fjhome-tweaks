@@ -1,7 +1,6 @@
 package net.ryuya_dev.fjhometweaks.ui
 
 import android.content.Intent
-import android.content.SharedPreferences
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
@@ -59,9 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var preferences: Map<String, *>? = null
     private var editable = false
     private val serviceListener = VectorServiceHolder.Listener(::renderServiceState)
-    private val guardListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == GuardStatusStore.KEY_UPDATED_AT || key == null) runOnUiThread { renderCrashGuardCard() }
-    }
+    private val guardListener: () -> Unit = ::renderCrashGuardCard
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -107,12 +104,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        GuardStatusStore.preferences(this).registerOnSharedPreferenceChangeListener(guardListener)
+        GuardStatusStore.observe(this, guardListener)
         VectorServiceHolder.attach(this, serviceListener)
     }
 
     override fun onStop() {
-        GuardStatusStore.preferences(this).unregisterOnSharedPreferenceChangeListener(guardListener)
+        GuardStatusStore.removeListener(guardListener)
         VectorServiceHolder.detach(serviceListener)
         super.onStop()
     }
@@ -284,7 +281,7 @@ class MainActivity : AppCompatActivity() {
     /** クラッシュガードと DexKit 解決状態のカードを描画する。 */
     private fun renderCrashGuardCard() {
         val currentResetEpoch = preferences?.get(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH) as? Long ?: 0L
-        val snapshot = GuardStatusStore.readSnapshot(this)
+        val snapshot = GuardStatusStore.readSnapshot()
         val hasCurrentReport = snapshot.hasReport && snapshot.moduleVersion == BuildConfig.VERSION_CODE
         val activeBlocked =
             snapshot.isActiveBlocked(BuildConfig.VERSION_CODE, currentResetEpoch)
@@ -298,6 +295,13 @@ class MainActivity : AppCompatActivity() {
                 guardDetailView,
                 dexStatusView,
             )
+            if (snapshot.resolverSource == GuardStatusStore.SOURCE_UNAVAILABLE) {
+                guardTitleView.setText(R.string.guard_unavailable_title)
+                guardDetailView.setText(R.string.guard_unavailable_detail)
+                dexStatusView.setText(R.string.dex_status_standby)
+                resetGuardButton.visibility = View.GONE
+                return
+            }
             guardTitleView.setText(R.string.guard_blocked_title)
             guardDetailView.text =
                 getString(R.string.guard_blocked_detail, snapshot.strikes, CrashGuard.MAX_STRIKES)
@@ -343,12 +347,16 @@ class MainActivity : AppCompatActivity() {
     /** クラッシュガードを手動解除し、次回起動時にフックを再開させる。 */
     private fun resetCrashGuard() {
         if (!editable) return
-        VectorServiceHolder.edit({ remotePrefs ->
-            val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
-            val nextEpoch = maxOf(System.currentTimeMillis(), Math.addExact(remotePrefs.getLong(key, 0L), 1L))
-            check(remotePrefs.edit().putLong(key, nextEpoch).commit())
-            check(GuardStatusStore.clearAll(applicationContext))
-        }) { success ->
+        val app = applicationContext
+        VectorServiceHolder.edit(
+            changes = { saved ->
+                val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
+                val nextEpoch = maxOf(System.currentTimeMillis(), Math.addExact(saved[key] as? Long ?: 0L, 1L))
+                mapOf(key to nextEpoch)
+            },
+            afterCommit = { GuardStatusStore.clearAll(app) },
+            finishAfterDetach = true,
+        ) { success ->
             val message = if (success) R.string.snackbar_guard_reset else R.string.error_save_failed
             if (!isFinishing && !isDestroyed) {
                 Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
@@ -408,9 +416,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (descriptor.prefKey == TweaksConfig.KEY_RESTORE_OPEN_ANIMATION) updateParallelSwitch(editable)
-        VectorServiceHolder.edit({ remotePrefs ->
-            check(remotePrefs.edit().putBoolean(descriptor.prefKey, enabled).commit())
-        }) { success ->
+        VectorServiceHolder.edit(
+            changes = { mapOf(descriptor.prefKey to enabled) },
+            finishAfterDetach = true,
+        ) { success ->
             val message = when {
                 !success -> R.string.error_save_failed
                 descriptor.liveApply -> R.string.snackbar_applied_live

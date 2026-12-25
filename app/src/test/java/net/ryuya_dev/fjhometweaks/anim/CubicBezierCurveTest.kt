@@ -60,4 +60,19 @@ class CubicBezierCurveTest {
             }
         }
     }
+
+    @Test fun sharedParameterMatchesSeparatePositionAndSlope() {
+        for (test in listOf(curve, WINDOW_ALPHA_CURVE, CubicBezierCurve(1f, 1.5f, 0f, 0f))) {
+            val inputs = (-1..101).map { it / 100f } + listOf(Float.NaN, Float.POSITIVE_INFINITY)
+            for (u in inputs) {
+                var calls = 0
+                test.sampleAndSlope(u) { position, slope ->
+                    calls++
+                    assertEquals(test.sample(u), position, 0f)
+                    assertEquals(test.slope(u), slope, 0f)
+                }
+                assertEquals(1, calls)
+            }
+        }
+    }
 }

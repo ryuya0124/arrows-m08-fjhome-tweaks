@@ -207,7 +207,9 @@ internal class SpringProgressAnimator(
         val reachedTarget = if (playingCurve) {
             val u = (seconds / durationSeconds).coerceIn(0.0, 1.0).toFloat()
             timelineProgress = u
-            motion.reset(openCurve.sample(u), (openCurve.slope(u) / durationSeconds).toFloat(), target)
+            openCurve.sampleAndSlope(u) { position, slope ->
+                motion.reset(position, (slope / durationSeconds).toFloat(), target)
+            }
             u >= 1f
         } else {
             motion.sample(seconds)

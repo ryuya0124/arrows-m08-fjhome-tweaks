@@ -116,7 +116,7 @@ internal fun homeScaleFor(progress: Float, minScale: Float = AnimationParams.DEF
 
 /** 窓とアイコンの透明度は、位置の補間前の経過時間で決める。 */
 internal fun openingAlpha(u: Float, params: AnimationParams = AnimationParams.DEFAULT): Float {
-    val fraction = u * params.openDurationMs / params.openWindowAlphaDurationMs.toFloat()
+    val fraction = u * params.openDurationMs.coerceAtLeast(1) / params.effectiveWindowAlphaDurationMs
     return WINDOW_ALPHA_CURVE.sample(fraction.coerceIn(0f, 1f))
 }
 

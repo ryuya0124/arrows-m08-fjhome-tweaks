@@ -58,6 +58,10 @@ data class AnimationParams(
             { copy(closeScaleDamping = it) }),
     }
 
+    // 読み取り直後の値でも、起動完了までに窓を完全に表示する。
+    val effectiveWindowAlphaDurationMs: Int
+        get() = openWindowAlphaDurationMs.coerceIn(1, openDurationMs.coerceAtLeast(1))
+
     fun sanitized(): AnimationParams {
         var result = this
         for (field in Field.entries) {
@@ -65,6 +69,9 @@ data class AnimationParams(
             val safe = if (value.isFinite()) value.coerceIn(field.minimum, field.maximum)
                 else field.read(DEFAULT).toFloat()
             if (safe != value) result = field.update(result, safe)
+        }
+        if (result.openWindowAlphaDurationMs > result.openDurationMs) {
+            result = result.copy(openWindowAlphaDurationMs = result.effectiveWindowAlphaDurationMs)
         }
         val earliestEnd = result.openIconFadeStart + MIN_FADE_INTERVAL
         return if (result.openIconFadeEnd < earliestEnd) result.copy(openIconFadeEnd = earliestEnd)

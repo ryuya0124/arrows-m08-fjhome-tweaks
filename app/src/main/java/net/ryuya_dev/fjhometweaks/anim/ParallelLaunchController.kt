@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.config.AnimationParams
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
@@ -169,7 +170,7 @@ internal object ParallelLaunchController {
                 runCatching {
                         val session = Session(this, view, completion, opening, closing, surfaces)
                         active = session
-                        log("PARALLEL_LAUNCH_START task=${opening.taskId}")
+                        log { "PARALLEL_LAUNCH_START task=${opening.taskId}" }
                         session.armWatchdog()
                         session.animator.startOpen()
                     }
@@ -192,7 +193,7 @@ internal object ParallelLaunchController {
                 active
                     ?.takeIf { it.runner === this }
                     ?.let {
-                        log("PARALLEL_LAUNCH_CANCEL")
+                        log { "PARALLEL_LAUNCH_CANCEL" }
                         it.cleanup()
                     }
             }
@@ -290,7 +291,7 @@ internal object ParallelLaunchController {
             }
         private var pendingSwitch: PendingSwitch? = null
         private val expireSwitch = Runnable {
-            pendingSwitch?.let { log("PARALLEL_LAUNCH_SWITCH_TIMEOUT dispatched=${it.dispatched}") }
+            pendingSwitch?.let { log { "PARALLEL_LAUNCH_SWITCH_TIMEOUT dispatched=${it.dispatched}" } }
             cancelPendingSwitch()
         }
         private var homeScale = 1f
@@ -342,7 +343,7 @@ internal object ParallelLaunchController {
             awaitSwitch(
                 PendingSwitch(source, Rect(rect), SystemClock.uptimeMillis(), dispatched = false)
             )
-            log("PARALLEL_LAUNCH_SWITCH_TAP view=${source.javaClass.simpleName} rect=$rect")
+            log { "PARALLEL_LAUNCH_SWITCH_TAP view=${source.javaClass.simpleName} rect=$rect" }
             val clicked =
                 runCatching {
                         switchingLaunch = true
@@ -396,7 +397,7 @@ internal object ParallelLaunchController {
         }
 
         fun appeared(targets: Array<out RemoteAnimationTarget>) {
-            log("PARALLEL_LAUNCH_APPEARED tasks=${targets.joinToString { it.taskId.toString() }}")
+            log { "PARALLEL_LAUNCH_APPEARED tasks=${targets.joinToString { it.taskId.toString() }}" }
             val nextTarget = targets.singleOrNull { it.mode == RemoteAnimationTarget.MODE_OPENING }
                 ?: return finishUnmodified()
             if (nextTarget.leash?.isValid == true && targetKind(nextTarget) == TaskKind.HOME) {
@@ -405,7 +406,7 @@ internal object ParallelLaunchController {
                 home = nextTarget
                 gesture.reset()
                 animator.reverseToHome()
-                log("PARALLEL_LAUNCH_REVERSE")
+                log { "PARALLEL_LAUNCH_REVERSE" }
                 armWatchdog()
                 return
             }
@@ -644,7 +645,7 @@ internal object ParallelLaunchController {
                 try {
                     cleanup()
                 } finally {
-                    log(if (commit) "PARALLEL_LAUNCH_FINISH_APP" else "PARALLEL_LAUNCH_FINISH_HOME")
+                    log { if (commit) "PARALLEL_LAUNCH_FINISH_APP" else "PARALLEL_LAUNCH_FINISH_HOME" }
                     completion.finish(commit)
                 }
             }
@@ -757,7 +758,7 @@ internal object ParallelLaunchController {
                         scrubStartY = y
                         session.refreshExitTick()
                         session.armWatchdog()
-                        log("PARALLEL_LAUNCH_SCRUB_BEGIN")
+                        log { "PARALLEL_LAUNCH_SCRUB_BEGIN" }
                     } else {
                         animator.updateScrub(
                             anchorProgress + (y - scrubStartY) / distance,
@@ -782,7 +783,7 @@ internal object ParallelLaunchController {
                 velocity.computeCurrentVelocity(1000)
                 val speed = velocity.getYVelocity(pointer)
                 animator.endScrub(speed / distance, speed)
-                if (animator.target < 0.5f) log("PARALLEL_LAUNCH_REVERSE")
+                if (animator.target < 0.5f) log { "PARALLEL_LAUNCH_REVERSE" }
                 session.armWatchdog()
             } else if (
                 event.actionMasked == MotionEvent.ACTION_UP &&
@@ -801,7 +802,7 @@ internal object ParallelLaunchController {
                     consumed = true
                     if (hit.first === session.currentView) {
                         animator.resumeOpen()
-                        log("PARALLEL_LAUNCH_RESUME_OPEN")
+                        log { "PARALLEL_LAUNCH_RESUME_OPEN" }
                         session.armWatchdog()
                     } else session.requestSwitchTo(hit.first, hit.second)
                 }
@@ -832,10 +833,10 @@ internal object ParallelLaunchController {
                             if (closed || current != generation) return@schedule
                             finish(commit)
                         }
-                        log(
+                        log {
                             if (commit == true) "PARALLEL_LAUNCH_FINISH_APP timeout"
                             else "PARALLEL_LAUNCH_FINISH_HOME timeout"
-                        )
+                        }
                         main.postAtFrontOfQueue {
                             active?.takeIf { it.completion === this }?.cleanup()
                         }
@@ -887,7 +888,7 @@ internal object ParallelLaunchController {
         }
     }
 
-    private fun log(message: String) {
-        Log.i(TweaksConfig.LOG_TAG, message)
+    private inline fun log(message: () -> String) {
+        if (BuildConfig.DEBUG) Log.i(TweaksConfig.LOG_TAG, message())
     }
 }

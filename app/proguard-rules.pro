@@ -30,8 +30,11 @@
 -keep class io.github.libxposed.service.XposedServiceHelper {
     static void onBinderReceived(android.os.IBinder);
 }
--keep interface io.github.libxposed.service.I* { *; }
--keep class io.github.libxposed.service.I*$* { *; }
+-keep interface io.github.libxposed.service.IXposedService { *; }
+-keep interface io.github.libxposed.service.IXposedScopeCallback { *; }
+-keep interface io.github.libxposed.service.IHotReloadCallback { *; }
+-keep class io.github.libxposed.service.I*$Stub { *; }
+-keep class io.github.libxposed.service.I*$Stub$Proxy { *; }
 -keep class io.github.libxposed.service.* implements android.os.Parcelable {
     public static final ** CREATOR;
 }

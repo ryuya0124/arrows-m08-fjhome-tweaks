@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperBitmapKey
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperBudget
+import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperCropSourceRect
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperResizeCachePolicy
 import net.ryuya_dev.fjhometweaks.wallpaper.WallpaperSurfaceOrientation
 import org.luckypray.dexkit.DexKitBridge
@@ -76,13 +77,14 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             canvasWidth: Int,
             canvasHeight: Int,
             source: Bitmap,
+            region: WallpaperCropSourceRect,
         ): WallpaperBitmapKey? {
             if (source.isRecycled || source.width <= 1 || source.height <= 1) return null
             // キャンバスとアスペクト比が大きく乖離した古い向きのビットマップでキャッシュを汚染しない。
             if (
                 WallpaperResizeCachePolicy.isAspectRatioDistorted(
-                    srcWidth = source.width.toDouble(),
-                    srcHeight = source.height.toDouble(),
+                    srcWidth = region.width.toDouble(),
+                    srcHeight = region.height.toDouble(),
                     dstWidth = canvasWidth.toDouble(),
                     dstHeight = canvasHeight.toDouble(),
                 )
@@ -95,6 +97,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                     generationId = source.generationId,
                     width = source.width,
                     height = source.height,
+                    source = region,
                 )
             val existing =
                 when (orientation) {
@@ -118,13 +121,13 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             latestOrientation = orientation
         }
 
-        private fun validPair(entry: CachedWallpaper?): Pair<Bitmap, Pair<Int, Int>>? {
+        private fun validPair(entry: CachedWallpaper?): Pair<CachedWallpaper, Pair<Int, Int>>? {
             val bmp = entry?.bitmap ?: return null
             if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return null
-            return bmp to (bmp.width to bmp.height)
+            return entry to (entry.key.source.width to entry.key.source.height)
         }
 
-        fun selectAspectMatchingBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+        fun selectAspectMatchingBitmap(targetWidth: Int, targetHeight: Int): CachedWallpaper? {
             return WallpaperResizeCachePolicy.selectAspectMatchingCandidate(
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
@@ -134,7 +137,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             )
         }
 
-        fun selectFallbackBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+        fun selectFallbackBitmap(targetWidth: Int, targetHeight: Int): CachedWallpaper? {
             return WallpaperResizeCachePolicy.selectFallbackCandidate(
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
@@ -158,6 +161,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         var drewColor: Boolean = false
         var drewOpaqueBlack: Boolean = false
         var correctedDistortion: Boolean = false
+        var capturedRegion: WallpaperCropSourceRect? = null
         var capturedSource: WeakReference<Bitmap>? = null
     }
 
@@ -235,7 +239,14 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             }
         }
 
-        context.intercept(tx, holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java)) { chain ->
+        context.intercept(
+            tx,
+            holder.getDeclaredMethod("unlockCanvasAndPost", Canvas::class.java),
+            onBypass = { chain ->
+                val canvas = chain.args.firstOrNull() as? Canvas
+                if (canvas != null) frames.remove(canvas)
+            },
+        ) { chain ->
             val canvas = chain.args.firstOrNull() as? Canvas
             if (canvas != null) {
                 // 補完描画そのものを再び観測しないよう、先に登録を外す。
@@ -411,6 +422,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
             destination.right,
             destination.bottom,
             alpha,
+            args[1] as? Rect,
         )
         return null
     }
@@ -464,44 +476,31 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
 
         val dstWidthInt = dstWidth.roundToInt().coerceAtLeast(1)
         val dstHeightInt = dstHeight.roundToInt().coerceAtLeast(1)
-        val cleanCached =
-            synchronized(frame.state) {
-                frame.state.selectAspectMatchingBitmap(dstWidthInt, dstHeightInt)
-            }
-        val replacement = args.toTypedArray()
-        val mode: String
-        if (
-            cleanCached != null &&
-                !cleanCached.isRecycled &&
-                cleanCached.width > 1 &&
-                cleanCached.height > 1
-        ) {
-            val crop =
-                WallpaperResizeCachePolicy.computeCenterCropSrcRect(
-                    srcWidth = cleanCached.width,
-                    srcHeight = cleanCached.height,
-                    dstWidth = dstWidthInt,
-                    dstHeight = dstHeightInt,
-                )
-            replacement[0] = cleanCached
-            replacement[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
-            mode = "cache"
-        } else {
-            val crop =
-                WallpaperResizeCachePolicy.computeCenterCropSrcRect(
-                    srcLeft = srcLeft,
-                    srcTop = srcTop,
-                    srcRight = srcRight,
-                    srcBottom = srcBottom,
-                    dstWidth = dstWidthInt,
-                    dstHeight = dstHeightInt,
-                )
-            replacement[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
-            mode = "crop"
+        val inGracePeriod: Boolean
+        val cleanCached = synchronized(frame.state) {
+            inGracePeriod = frame.state.policy.mayReplaceStretchedDraw(frame.width, frame.height, frame.nowMs)
+            if (inGracePeriod) frame.state.selectAspectMatchingBitmap(dstWidthInt, dstHeightInt) else null
         }
-
-        frame.drewBitmap = true
-        frame.correctedDistortion = true
+        val replacement = args.toTypedArray()
+        val crop = if (cleanCached != null) {
+            replacement[0] = cleanCached.bitmap
+            cleanCached.key.cropFor(dstWidthInt, dstHeightInt)
+        } else {
+            WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                srcLeft, srcTop, srcRight, srcBottom, dstWidthInt, dstHeightInt,
+            )
+        }
+        val region = Rect(crop.left, crop.top, crop.right, crop.bottom)
+        replacement[1] = region
+        val mode = if (cleanCached != null) "cache" else "crop"
+        if (inGracePeriod) {
+            frame.drewBitmap = true
+            frame.correctedDistortion = true
+        } else {
+            // 通常の画像変更では新しい画像と実際に表示した切り出しを保存する。
+            recordBitmapDraw(frame, bitmap, dstLeft, dstTop, dstRight, dstBottom,
+                (args.last() as? Paint)?.alpha ?: 255, region)
+        }
         if (frame.nowMs - lastStretchFixLogMs >= FALLBACK_LOG_INTERVAL_MS) {
             lastStretchFixLogMs = frame.nowMs
             context.logInfo(
@@ -519,6 +518,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         dstRight: Float,
         dstBottom: Float,
         paintAlpha: Int,
+        source: Rect?,
     ) {
         frame.drewBitmap = true
         if (
@@ -532,7 +532,12 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 paintAlpha = paintAlpha,
             )
         ) {
+            val region = if (source == null) WallpaperCropSourceRect(0, 0, bitmap.width, bitmap.height)
+                else WallpaperCropSourceRect(source.left, source.top, source.right, source.bottom)
+            if (region.left < 0 || region.top < 0 || region.right > bitmap.width ||
+                region.bottom > bitmap.height || region.width <= 1 || region.height <= 1) return
             frame.capturedSource = WeakReference(bitmap)
+            frame.capturedRegion = region
         }
     }
 
@@ -549,7 +554,8 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 revision = ++state.cacheRevision
                 if (retired) return
                 captured = frame.capturedSource?.get() ?: return
-                state.prepareCopy(orientation, frame.width, frame.height, captured) ?: return
+                val region = frame.capturedRegion ?: return
+                state.prepareCopy(orientation, frame.width, frame.height, captured, region) ?: return
             }
             val config = if (captured.config == Bitmap.Config.RGB_565) Bitmap.Config.RGB_565
                 else Bitmap.Config.ARGB_8888
@@ -591,7 +597,7 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
         }
         if (!frame.drewColor) return
 
-        val fallbackBitmap =
+        val fallback =
             synchronized(state) {
                 if (
                     !state.policy.shouldUseFallback(
@@ -606,16 +612,9 @@ internal class MultiplePictureWallpaperFeatureHook : FjHomeFeatureHook {
                 state.selectFallbackBitmap(frame.width, frame.height)
             } ?: return
 
-        if (fallbackBitmap.isRecycled || fallbackBitmap.width <= 1 || fallbackBitmap.height <= 1)
-            return
-
-        val crop =
-            WallpaperResizeCachePolicy.computeCenterCropSrcRect(
-                srcWidth = fallbackBitmap.width,
-                srcHeight = fallbackBitmap.height,
-                dstWidth = frame.width,
-                dstHeight = frame.height,
-            )
+        val fallbackBitmap = fallback.bitmap
+        if (fallbackBitmap.isRecycled || context.health.suppressWork) return
+        val crop = fallback.key.cropFor(frame.width, frame.height)
         val srcRect = Rect(crop.left, crop.top, crop.right, crop.bottom)
         val dstRect = Rect(0, 0, frame.width, frame.height)
         val saveCount = frame.canvas.save()

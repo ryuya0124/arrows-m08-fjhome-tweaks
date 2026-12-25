@@ -71,7 +71,7 @@ class VectorDiagnosticsTest {
         assertNull(next.contaminationStamp)
     }
 
-    @Test fun unchangedBaselineNeedsNoEditorAndFirstWriteLeavesReportAlone() {
+    @Test fun confirmedBaselineNeedsNoEditorAndFirstWriteLeavesReportAlone() {
         val calls = mutableListOf<String>()
         val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) {
             instance, method, args ->
@@ -91,10 +91,12 @@ class VectorDiagnosticsTest {
             calls += method.name
             editor
         } as SharedPreferences
-        assertTrue(VectorDiagnostics.saveBaseline(prefs, Record(clean, baseline), baseline))
-        assertTrue(calls.isEmpty())
-        assertTrue(VectorDiagnostics.saveBaseline(prefs, Record(clean), baseline))
+        val writes = VectorDiagnostics.Persistence()
+        assertTrue(writes.saveBaseline(prefs, Record(clean), baseline))
         assertEquals(listOf("edit", "putString", "commit"), calls)
+        calls.clear()
+        assertTrue(writes.saveBaseline(prefs, Record(clean, baseline), baseline))
+        assertTrue(calls.isEmpty())
     }
 
     @Test fun baselineSurvivesRepeatedDeniedProbesAndManagerRestart() {
@@ -152,5 +154,38 @@ class VectorDiagnosticsTest {
     @Test(timeout = 5000) fun drainsLargeOutputWithoutHangingOrAcceptingTruncatedData() {
         assertNull(VectorDiagnostics.runCommand("/bin/sh", "-c", "head -c 1048576 /dev/zero"))
         assertEquals(Output(1, "denied"), VectorDiagnostics.runCommand("/bin/sh", "-c", "echo denied; exit 1"))
+    }
+
+    @Test fun failedRemoteBaselineIsRetriedEvenIfLocalAndRemoteMapsAlreadyMatch() {
+        val local = VectorDiagnostics.Persistence()
+        val remote = VectorDiagnostics.Persistence()
+        var commits = 0
+        var inMemory: VectorBaseline? = null
+        val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) {
+            instance, method, args ->
+            when (method.name) {
+                "putString" -> {
+                    inMemory = VectorBaseline.parse(args[1] as String)
+                    instance
+                }
+                "commit" -> ++commits != 2
+                else -> error(method.name)
+            }
+        }
+        val prefs = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) {
+            _, _, _ -> editor
+        } as SharedPreferences
+        fun save(writes: VectorDiagnostics.Persistence) =
+            writes.saveBaseline(prefs, Record(baseline = inMemory), baseline)
+        assertTrue(save(local))
+        assertFalse(save(remote))
+        assertEquals(baseline, inMemory)
+        assertTrue(save(local))
+        assertEquals(2, commits)
+        assertTrue(save(remote))
+        assertTrue(save(remote))
+        assertEquals(3, commits)
+        assertTrue(save(VectorDiagnostics.Persistence()))
+        assertEquals(4, commits)
     }
 }

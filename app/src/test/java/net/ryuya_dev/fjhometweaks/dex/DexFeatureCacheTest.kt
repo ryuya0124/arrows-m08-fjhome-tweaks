@@ -85,7 +85,7 @@ class DexFeatureCacheTest {
 
     private fun verifyCancelledScan(interrupt: Boolean) {
         val apk = folder.newFile("base.apk")
-        val target = DexFeatureCache.TargetInfo(apk.path, folder.root.path, null, "host")
+        val target = DexFeatureCache.TargetInfo(apk.path, folder.root.path, "host")
         val cache = File(folder.root, "files/${CrashGuard.GUARD_DIR_NAME}/dexkit_host.properties")
         cache.parentFile!!.mkdirs()
         cache.writeText("previous=ready")
@@ -127,5 +127,37 @@ class DexFeatureCacheTest {
         )
         assertTrue(cache.readText().contains("retry"))
         assertEquals("retry", DexFeatureCache.readCachedFeature("first", target)?.bindings?.get("method"))
+    }
+
+    @Test fun noDeviceStorageSkipsCacheAndNativeScan() {
+        val target = DexFeatureCache.TargetInfo(folder.newFile("host.apk").path, null, "host")
+        val scanners = mapOf<String, (AutoCloseable) -> Map<String, String>?>(
+            "feature" to { error("解析が開始されました") },
+        )
+        val result = DexFeatureCache.resolveBatch(scanners, target, canScan = { true },
+            loadNative = { error("ライブラリが読み込まれました") },
+            openBridge = { error("解析が開始されました") }, configureBridge = {})
+        assertTrue(result.isEmpty())
+        assertNull(target.cacheFile)
+    }
+
+    @Test fun oneGenerationUsesOneSignatureAndOnePropertiesSnapshot() {
+        val apk = folder.newFile("host.apk")
+        val target = DexFeatureCache.TargetInfo(apk.path, folder.root.path, "host")
+        val signature = target.hostSignature
+        val file = checkNotNull(target.cacheFile)
+        file.parentFile!!.mkdirs()
+        file.writeText("previous=ready")
+        DexFeatureCache.readCachedFeatures(listOf("first", "second"), target)
+        val properties = checkNotNull(target.properties)
+        file.writeText("previous=changed")
+        apk.writeText("changed")
+        DexFeatureCache.readCachedFeatures(listOf("third"), target)
+        assertSame(properties, target.properties)
+        assertEquals("ready", properties.getProperty("previous"))
+        assertEquals(signature, target.hostSignature)
+        val next = target.copy()
+        assertEquals("changed", next.properties?.getProperty("previous"))
+        assertFalse(signature == next.hostSignature)
     }
 }

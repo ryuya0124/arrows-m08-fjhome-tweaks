@@ -26,17 +26,21 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
         private set
 
     private val sessions = WeakHashMap<IBinder, WeakReference<IBinder>>()
+    private var suspended = false
     private var restoreSupport: (() -> Unit)? = null
     private var updateSupport: (() -> Boolean)? = null
 
     @Synchronized
     fun restore() {
+        suspended = true
         sessions.clear()
         restoreSupport?.invoke()
     }
 
     @Synchronized
     fun resume() {
+        if (!suspended) return
+        suspended = false
         updateSupport?.invoke()
     }
 
@@ -101,7 +105,7 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
             ReversibleFlag({ field.get(null) as Boolean? }, { field.set(null, it) })
         }
         fun syncSupport(): Boolean = synchronized(this) {
-            if (context.health.bypass || restoreSupport == null) return false
+            if (suspended || context.health.bypass || restoreSupport == null) return false
             val enabled = isEnabled()
             runCatching { cache?.set(enabled) }
             enabled
@@ -115,6 +119,7 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                 }
             }
             synchronized(this) {
+                suspended = context.health.bypass
                 // 登録直後に別スレッドがキャッシュを更新しても元値を戻せるようにする。
                 restoreSupport = {
                     runCatching { cache?.restore() }
@@ -179,7 +184,7 @@ class SystemUiParallelAnimFeatureHook : FjHomeFeatureHook {
                 val info = chain.args.getOrNull(1) as? TransitionInfo ?: return@runCatching
                 val mixedClosing = hasMixedClosingTasks(info.changes, { it.mode }, { taskKind(it.taskInfo) })
                 synchronized(this) {
-                    if (context.health.bypass) return@runCatching
+                    if (suspended || context.health.bypass) return@runCatching
                     // ホームまで非表示になると、取り消し時に前面へ戻しても表示が復旧しない。
                     if (mixedClosing) {
                         sessions.remove(token)

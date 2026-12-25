@@ -38,4 +38,18 @@ class AnimationEditorTest {
             assertEquals(tick / 100f, params.openIconFadeEnd, 0.000001f)
         }
     }
+
+    @Test fun successfulSaveDuringNextDragAdvancesOnlyConfirmedValue() {
+        val editor = AnimationEditor()
+        editor.change(Field.DURATION, 800f)
+        val first = editor.preview
+        editor.startTracking()
+        editor.change(Field.DURATION, 420f)
+        editor.confirmSaved(first)
+        assertEquals(800, editor.confirmed.openDurationMs)
+        assertEquals(420, editor.preview.openDurationMs)
+        editor.stopTracking()
+        editor.sync(editor.confirmed)
+        assertEquals(first, editor.preview)
+    }
 }

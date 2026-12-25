@@ -53,6 +53,8 @@ descriptors() {
 before=$(generation) || unknown 'vectord または起動情報を取得できません'
 set -- $before
 pid=$2
+start_count=$4
+start_elapsed=$5
 wrapper=/data/adb/modules/zygisk_vector/bin/dex2oat64
 wrapped=$(fingerprint "$wrapper") || unknown 'Vector ラッパーを検査できません'
 records=$(descriptors) || unknown 'FD またはマウント情報を取得できません'
@@ -82,6 +84,8 @@ again=$(descriptors) || unknown 'FD 再検査に失敗しました'
 [ "$again" = "$records" ] || unknown '検査中に FD が変化しました'
 [ "$(fingerprint "$wrapper")" = "$wrapped" ] || unknown '検査中にラッパーが変化しました'
 after=$(generation) || unknown '起動情報を再取得できません'
+set -- $after
+[ "$4" = "$start_count" ] && [ "$5" = "$start_elapsed" ] || unknown '検査中に system_server が再起動しました'
 [ "$before" = "$after" ] || unknown '検査中に起動世代が変化しました'
 [ "$state" != UNKNOWN ] || unknown '保持 FD が純正 ART と一致しません'
 # 診断用に先頭の FD 番号とマウント番号を添える。

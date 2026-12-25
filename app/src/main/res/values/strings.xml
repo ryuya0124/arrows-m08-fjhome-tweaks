@@ -20,6 +20,8 @@
     <string name="guard_healthy_title">CrashGuard: Active &amp; Healthy</string>
     <string name="guard_healthy_detail_reported">Strikes: %1$d / %2$d • Auto-disables hooks after consecutive launch failures</string>
     <string name="guard_healthy_detail_standby">Standby (threshold: %1$d consecutive failures) • Auto-resets on OS / FjHome / module update</string>
+    <string name="guard_unavailable_title">Hook registration deferred</string>
+    <string name="guard_unavailable_detail">CrashGuard could not save the startup record. Hooks will be retried the next time arrows Home starts.</string>
     <string name="guard_blocked_title">CrashGuard: Safe Mode Active</string>
     <string name="guard_blocked_detail">Hooks were automatically suspended after %1$d / %2$d consecutive startup crashes. Reset below and hot-reload or restart arrows Home.</string>
     <string name="btn_reset_crash_guard">Reset CrashGuard</string>

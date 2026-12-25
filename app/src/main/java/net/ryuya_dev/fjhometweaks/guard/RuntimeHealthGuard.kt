@@ -131,8 +131,14 @@ class RuntimeHealthGuard {
         private set
     // メモリの回復で Vector の停止を解除しない。
     @Volatile internal var vectorBlocked = false
+        set(value) {
+            if (value && !field) pauses++
+            field = value
+        }
+    internal val intervalSeconds get() = if (status == Health.NORMAL || vectorBlocked) 10L else 2L
     internal val tripped get() = retired || status != Health.NORMAL
-    val bypass get() = vectorBlocked || retired || status == Health.STOPPED
+    internal val memoryStopped get() = status == Health.STOPPED
+    val bypass get() = vectorBlocked || retired || memoryStopped
     val suppressWork get() = vectorBlocked || tripped
 
     fun retire() {
@@ -143,6 +149,8 @@ class RuntimeHealthGuard {
         scheduler: ScheduledExecutorService,
         context: () -> Context?,
         initiallyStopped: Boolean,
+        transitionLock: Any = this,
+        onSample: () -> Unit = {},
         onChange: (Health) -> Unit,
     ) {
         if (retired || !started.compareAndSet(false, true)) return
@@ -156,14 +164,18 @@ class RuntimeHealthGuard {
                         HealthSample(tooManyFiles = it is OutOfMemoryError || isFdExhausted(it))
                     }
                     val next = policy.update(sample, SystemClock.elapsedRealtime())
-                    if (!retired && next != status) {
-                        status = next
-                        if (next == Health.STOPPED) pauses++
-                        runCatching { onChange(next) }
+                    synchronized(transitionLock) {
+                        if (!retired && next != status) {
+                            status = next
+                            if (next == Health.STOPPED) pauses++
+                            runCatching { onChange(next) }
+                        } else if (!retired && !memoryStopped) {
+                            runCatching { onSample() }
+                        }
                     }
                 } finally {
                     if (!retired) runCatching {
-                        scheduler.schedule(this, if (suppressWork) 2L else 10L, TimeUnit.SECONDS)
+                        scheduler.schedule(this, intervalSeconds, TimeUnit.SECONDS)
                     }
                 }
             }

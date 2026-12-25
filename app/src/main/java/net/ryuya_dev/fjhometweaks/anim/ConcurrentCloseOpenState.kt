@@ -1,9 +1,11 @@
 package net.ryuya_dev.fjhometweaks.anim
 
+import java.lang.ref.WeakReference
+
 /** タップの有効期限と、ホームへの終了を保留するハンドラーの所有権を管理する。 */
 internal class ConcurrentCloseOpenState<I : Any, S : Any> {
-    private var pending: (() -> I?)? = null
-    private var tappedAt = 0L
+    private class Pending<I>(val handler: WeakReference<Any>, val tappedAt: Long, val resolve: () -> I?)
+    private var pending: Pending<I>? = null
     var closingIconTouchedAt: Long? = null
         private set
     private var owner: Any? = null
@@ -11,10 +13,13 @@ internal class ConcurrentCloseOpenState<I : Any, S : Any> {
     var active: S? = null
         private set
 
-    fun record(now: Long, resolve: () -> I?) {
+    fun record(handler: Any, now: Long, resolve: () -> I?) {
         if (retired) return
-        tappedAt = now
-        pending = resolve
+        pending = Pending(WeakReference(handler), now, resolve)
+    }
+
+    fun discardPending(handler: Any) {
+        if (pending?.handler?.get() === handler) pending = null
     }
 
     fun hasActiveSession() = active != null
@@ -33,9 +38,9 @@ internal class ConcurrentCloseOpenState<I : Any, S : Any> {
 
     fun claim(handler: Any, now: Long, start: (I) -> S, switch: (S, I?) -> Unit): S? {
         if (retired || (owner != null && owner !== handler)) return null
-        val resolve = pending
-        pending = null
-        val icon = if (now - tappedAt in 0L..1500L) resolve?.invoke() else null
+        val tap = pending?.takeIf { it.handler.get() === handler }
+        if (tap != null) pending = null
+        val icon = if (tap != null && now - tap.tappedAt in 0L..1500L) tap.resolve() else null
         active?.let {
             switch(it, icon)
             return it
@@ -50,13 +55,14 @@ internal class ConcurrentCloseOpenState<I : Any, S : Any> {
         if (active !== session) return false
         closingIconTouchedAt = null
         active = null
+        owner?.let(::discardPending)
         owner = null
-        pending = null
         return true
     }
 
     fun onHandlerEnded(handler: Any, cleanup: (S) -> Unit) {
-        if (owner == null || isTracking(handler)) closingIconTouchedAt = null
+        discardPending(handler)
+        if (isTracking(handler) || (owner == null && pending == null)) closingIconTouchedAt = null
         if (isTracking(handler)) active?.let { if (detach(it)) cleanup(it) }
     }
 

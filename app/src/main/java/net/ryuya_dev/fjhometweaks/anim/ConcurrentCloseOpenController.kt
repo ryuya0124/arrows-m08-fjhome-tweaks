@@ -16,6 +16,7 @@ import android.view.animation.LinearInterpolator
 import android.window.TransitionInfo
 import java.lang.ref.WeakReference
 import java.util.Locale
+import net.ryuya_dev.fjhometweaks.BuildConfig
 import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 
 /** ホームへ閉じる純正アニメーションと並行して、新しく現れたアプリだけを描画する。 */
@@ -26,11 +27,29 @@ internal object ConcurrentCloseOpenController {
 
     private class Icon(val view: View, val rect: Rect)
 
+    private var gestureHandler = WeakReference<Any>(null)
+
+    fun beginGesture(handler: Any?) {
+        if (Looper.myLooper() != main.looper) return
+        gestureHandler.get()?.let(state::discardPending)
+        gestureHandler = WeakReference(handler)
+    }
+
+    fun invalidateGesture(handler: Any) {
+        if (Looper.myLooper() != main.looper) {
+            main.postAtFrontOfQueue { invalidateGesture(handler) }
+            return
+        }
+        if (gestureHandler.get() === handler) gestureHandler.clear()
+        state.discardPending(handler)
+    }
+
     fun recordPendingLaunch(view: View, iconRect: Rect) {
         if (Looper.myLooper() != main.looper) return
+        val handler = gestureHandler.get() ?: return
         val source = WeakReference(view)
         val rect = Rect(iconRect)
-        state.record(SystemClock.uptimeMillis()) {
+        state.record(handler, SystemClock.uptimeMillis()) {
             source.get()?.takeUnless { rect.isEmpty }?.let { Icon(it, rect) }
         }
     }
@@ -92,7 +111,8 @@ internal object ConcurrentCloseOpenController {
             safely("遷移情報のサーフェスを解放できませんでした") { transitionInfo?.releaseAllSurfaces() }
             session.playback.start(
                 animator?.let { NativeTask(it, app, source, alpha, visibility, session::finish) },
-                onStart = { layer, reversed, previousFraction ->
+                onStart = logStart@{ layer, reversed, previousFraction ->
+                    if (!BuildConfig.DEBUG) return@logStart
                     val message = when {
                         animator == null ->
                             "CONCURRENT_CLOSE_OPEN_FALLBACK_START task=${opening.taskId} layer=$layer rect=${session.icon.rect}"
@@ -117,8 +137,9 @@ internal object ConcurrentCloseOpenController {
 
     fun onHandlerEnded(handler: Any) {
         val end = Runnable {
+            invalidateGesture(handler)
             state.onHandlerEnded(handler) {
-                Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_ABORTED task=${it.openingId}")
+                if (BuildConfig.DEBUG) Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_ABORTED task=${it.openingId}")
                 it.cleanup()
             }
         }
@@ -126,12 +147,18 @@ internal object ConcurrentCloseOpenController {
     }
 
     fun suspendSessions() {
-        val end = Runnable { state.suspendSessions(Session::finish) }
+        val end = Runnable {
+            gestureHandler.clear()
+            state.suspendSessions(Session::finish)
+        }
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
     fun retire() {
-        val end = Runnable { state.retire(Session::finish) }
+        val end = Runnable {
+            gestureHandler.clear()
+            state.retire(Session::finish)
+        }
         if (Looper.myLooper() == main.looper) end.run() else main.postAtFrontOfQueue(end)
     }
 
@@ -324,7 +351,7 @@ internal object ConcurrentCloseOpenController {
             try {
                 cleanup(finishOpening = true)
             } finally {
-                Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_FINISH task=$openingId")
+                if (BuildConfig.DEBUG) Log.i(TweaksConfig.LOG_TAG, "CONCURRENT_CLOSE_OPEN_FINISH task=$openingId")
                 finishToApp()
             }
         }

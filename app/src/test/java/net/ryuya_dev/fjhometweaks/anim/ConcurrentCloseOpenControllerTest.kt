@@ -84,7 +84,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun delayedEndFromOtherHandlerKeepsCurrentTouchAndSession() {
-        state.record(100L) { "A" }
+        state.record(handler, 100L) { "A" }
         val session = checkNotNull(appear(8, now = 120L))
         state.noteClosingIconTouchDown(140L)
         state.onHandlerEnded(other) { error("別のハンドラーから終了されました") }
@@ -125,7 +125,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun switchAtIconThresholdHidesAndCancelsWithoutReversing() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation(openingFraction = 0.005f)
         appear(8, animation = b)
         val c = FakeAnimation(openingFraction = 0.006f)
@@ -153,7 +153,7 @@ class ConcurrentCloseOpenControllerTest {
     @Test
     fun activeSessionAllowsLaunchAfterTouchExpiresUntilHandlerEnds() {
         state.noteClosingIconTouchDown(10)
-        state.record(20) { "B" }
+        state.record(handler, 20) { "B" }
         appear(8, 20)
         assertTrue(state.hasActiveSession())
         assertTrue(state.shouldBypassResumedCheck(811))
@@ -182,18 +182,18 @@ class ConcurrentCloseOpenControllerTest {
     @Test
     fun requiresLiveRecentIcon() {
         assertNull(appear(8))
-        state.record(10) { null }
+        state.record(handler, 10) { null }
         assertNull(appear(8, 10))
-        state.record(10) { "B" }
+        state.record(handler, 10) { "B" }
         assertNull(appear(8, 1511))
         assertNull(appear(8, 1510))
-        state.record(10) { "B" }
+        state.record(handler, 10) { "B" }
         assertEquals(Task(8, "B"), appear(8, 1510)?.opening)
     }
 
     @Test
     fun excludesClosingAndUnknownTasks() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         assertNull(appear(7))
         assertNull(appear(-1))
         assertFalse(state.acceptsTask(8, -1, null))
@@ -202,11 +202,11 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun switchesWithoutReplacingSessionAndHoldsOnlyItsOwnHomeFinish() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val session = appear(8)!!
         assertTrue(state.isTracking(handler))
         assertFalse(state.isTracking(other))
-        state.record(10) { "C" }
+        state.record(handler, 10) { "C" }
         assertNull(appear(9, 10, other))
         assertNull(appear(8, 10))
         assertSame(session, appear(9, 10))
@@ -217,17 +217,17 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun trackingSurvivesRepeatedSwitchesUntilOwnerAbortsLatestTaskOnce() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val first = FakeAnimation()
         val session = appear(8, animation = first)!!
         val second = FakeAnimation()
         val latest = FakeAnimation()
-        state.record(100) { "C" }
+        state.record(handler, 100) { "C" }
         assertSame(session, appear(9, 100, animation = second))
         first.complete()
         assertTrue(state.isTracking(handler))
         state.onHandlerEnded(other) { error("別のハンドラーが起動を中断しました") }
-        state.record(200) { "D" }
+        state.record(handler, 200) { "D" }
         assertSame(session, appear(10, 200, animation = latest))
         assertTrue(state.isTracking(handler))
         val aborted = mutableListOf<Int>()
@@ -247,7 +247,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun handlerEndCleansOnceAndReleasesHomeFinish() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val first = appear(8)!!
         state.onHandlerEnded(other) { error("別のハンドラーが終了処理を呼びました") }
         var cleanups = 0
@@ -261,7 +261,7 @@ class ConcurrentCloseOpenControllerTest {
         assertEquals(1, cleanups)
         assertNull(state.active)
         assertNull(appear(9))
-        state.record(20) { "C" }
+        state.record(handler, 20) { "C" }
         val next = appear(9, 20)!!
         assertFalse(state.detach(first))
         assertSame(next, state.active)
@@ -269,7 +269,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun retireFinishesActiveSessionOnceAndRejectsFurtherTaps() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val session = appear(8)!!
         var finishes = 0
         repeat(2) {
@@ -283,13 +283,13 @@ class ConcurrentCloseOpenControllerTest {
         assertEquals(1, finishes)
         assertFalse(state.isTracking(handler))
         assertFalse(state.detach(session))
-        state.record(10) { "C" }
+        state.record(handler, 10) { "C" }
         assertNull(appear(9, 10))
     }
 
     @Test
     fun nativeCompletionFinishesLatestTaskOnce() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val session = appear(8, animation = b)!!
         assertEquals(listOf("start 1000"), b.events)
@@ -303,11 +303,11 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun switchReversesPreviousAndOnlyLatestCompletionFinishes() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val c = FakeAnimation()
         appear(8, animation = b)
-        state.record(10) { "C" }
+        state.record(handler, 10) { "C" }
         appear(9, 10, animation = c)
         assertEquals(listOf("start 1000", "reverse"), b.events)
         assertEquals(listOf("start 1001"), c.events)
@@ -320,7 +320,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun latestCompletionCancelsEveryUnfinishedExit() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val c = FakeAnimation()
         val d = FakeAnimation()
@@ -336,7 +336,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun synchronousReverseCompletionCannotFinishNewOpening() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation(completeOnReverse = true)
         val c = FakeAnimation()
         appear(8, animation = b)
@@ -349,7 +349,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun failedReverseHidesAndCancelsPrevious() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation(reversible = false)
         val c = FakeAnimation()
         appear(8, animation = b)
@@ -362,7 +362,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun externalEndCancelsAllWithoutFinishingToApp() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val c = FakeAnimation()
         appear(8, animation = b)
@@ -376,7 +376,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun retireEndsLatestAndCancelsExitBeforeFinishing() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val c = FakeAnimation()
         appear(8, animation = b)
@@ -390,7 +390,7 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun cancelledOpeningWaitsForWatchdog() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val b = FakeAnimation()
         val session = appear(8, animation = b)!!
         b.cancel()
@@ -402,11 +402,11 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun missingNativeAnimatorShowsFallbackAndReleasesPrevious() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         appear(8, animation = null)
         assertEquals(listOf(1000), fallbackLayers)
         assertEquals(1, finishes)
-        state.record(10) { "C" }
+        state.record(handler, 10) { "C" }
         val c = FakeAnimation()
         appear(9, 10, animation = c)
         appear(10, 10, animation = null)
@@ -417,13 +417,13 @@ class ConcurrentCloseOpenControllerTest {
 
     @Test
     fun retireWhileIdleDropsPendingIcon() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         state.retire { error("待機中に終了処理を呼びました") }
         assertNull(appear(8))
     }
 
     @Test fun reverseFailureEndsSessionOnceAndTemporaryStopAllowsRestart() {
-        state.record(0) { "B" }
+        state.record(handler, 0) { "B" }
         val previous = FakeAnimation()
         val latest = FakeAnimation()
         appear(8, animation = previous)
@@ -434,10 +434,27 @@ class ConcurrentCloseOpenControllerTest {
         assertEquals(1, finishes)
         assertEquals("cancel", previous.events.last())
         assertEquals("end", latest.events.last())
-        state.record(1) { "C" }
+        state.record(handler, 1) { "C" }
         state.suspendSessions { it.finish() }
         assertNull(appear(10, 2))
-        state.record(3) { "D" }
+        state.record(handler, 3) { "D" }
         assertEquals(Task(10, "D"), appear(10, 4)?.opening)
+    }
+
+    @Test fun endedOrInvalidatedGestureCannotDonatePendingIconWithinTimeout() {
+        state.record(handler, 100) { error("終了後にアイコンを解決しました") }
+        state.onHandlerEnded(handler) { error("未開始のセッションです") }
+        assertNull(appear(8, 101, other))
+        assertNull(appear(8, 102, handler))
+        state.record(handler, 110) { "B" }
+        state.discardPending(handler)
+        assertNull(appear(8, 111))
+    }
+
+    @Test fun anotherHandlerCannotClaimOrDiscardCurrentTap() {
+        state.record(handler, 100) { "B" }
+        assertNull(appear(8, 101, other))
+        state.onHandlerEnded(other) { error("未開始のセッションです") }
+        assertEquals(Task(8, "B"), appear(8, 102)?.opening)
     }
 }

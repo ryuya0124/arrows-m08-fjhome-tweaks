@@ -24,13 +24,18 @@ android {
         applicationId = "net.ryuya_dev.fjhometweaks"
         minSdk = 35
         targetSdk = 36
-        versionCode = 146
-        versionName = "1.6.4"
+        versionCode = 147
+        versionName = "1.6.5"
 
         ndk {
             // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化
             abiFilters += "arm64-v8a"
         }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     buildFeatures {
@@ -56,6 +61,7 @@ android {
 
     buildTypes {
         release {
+            vcsInfo { include = false }
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
@@ -102,7 +108,7 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     testImplementation("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")
-    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.1")
+    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.2")
     implementation("org.luckypray:dexkit:2.3.1")
     implementation("com.google.android.material:material:1.14.0")
 }

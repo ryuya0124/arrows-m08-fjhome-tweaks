@@ -3,12 +3,10 @@ package net.ryuya_dev.fjhometweaks.ui
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
-import io.github.libxposed.service.XposedService
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.guard.ServerGeneration
 import net.ryuya_dev.fjhometweaks.guard.VectorBaseline
 import net.ryuya_dev.fjhometweaks.guard.VectorReport
@@ -19,6 +17,7 @@ import net.ryuya_dev.fjhometweaks.guard.VectorSafetyState
 internal object VectorDiagnostics {
     private const val CONTAMINATION_STAMP = "vector_contamination_stamp"
     private var last = Record()
+    private val localWrites = Persistence()
     private var localPreferences: SharedPreferences? = null
 
     data class Result(val state: VectorSafetyState, val report: VectorReport? = null)
@@ -79,29 +78,61 @@ internal object VectorDiagnostics {
         return if (needsProbe) null else Result(VectorSafetyState.HEALTHY)
     }
 
-    internal fun saveBaseline(prefs: SharedPreferences, saved: Record, baseline: VectorBaseline): Boolean =
-        saved.baseline == baseline || runCatching {
-            prefs.edit().putString(VectorSafetyGate.BASELINE_KEY, baseline.encode()).commit()
-        }.getOrDefault(false)
+    /** ローカルと接続世代ごとに分け、失敗で更新されたメモリ値を永続化の証拠にしない。 */
+    internal class Persistence {
+        private var confirmed: VectorBaseline? = null
+        var unconfirmedReport = false
+            private set
 
-    fun inspect(context: Context, service: XposedService?, deep: Boolean = false): Result {
+        fun saveBaseline(prefs: SharedPreferences, saved: Record, baseline: VectorBaseline): Boolean {
+            if (unconfirmedReport) return false
+            if (baseline == confirmed && baseline == saved.baseline) return true
+            val committed = runCatching {
+                prefs.edit().putString(VectorSafetyGate.BASELINE_KEY, baseline.encode()).commit()
+            }.getOrDefault(false)
+            confirmed = baseline.takeIf { committed }
+            return committed
+        }
+
+        fun save(prefs: SharedPreferences, record: Record): Boolean {
+            val committed = record.save(prefs)
+            confirmed = record.baseline.takeIf { committed }
+            unconfirmedReport = !committed
+            return committed
+        }
+
+        fun needsReport(saved: Record?, stamp: String?): Boolean =
+            unconfirmedReport || saved?.contaminatedAt(stamp) != true
+    }
+
+    fun inspect(
+        context: Context,
+        remote: SharedPreferences?,
+        remoteWrites: Persistence?,
+        deep: Boolean = false,
+    ): Result {
         check(Looper.myLooper() != Looper.getMainLooper())
         val stamp = VectorBaseline.bootStamp()
         val before = ServerGeneration.current()
         val local = localPreferences ?: context.applicationContext.createDeviceProtectedStorageContext()
             .getSharedPreferences("vector_safety", Context.MODE_PRIVATE)
             .also { localPreferences = it }
-        val remote = runCatching { service?.getRemotePreferences(TweaksConfig.PREFS_GROUP) }.getOrNull()
         val shared = runCatching { remote?.let(::read) }.getOrNull()
         val stored = read(local)
         val saved = listOfNotNull(last, stored, shared)
-        val quick = quickResult(saved, stamp, before, deep)
+        // レポート全体が未確定なら、古い正常値を再配信せず固定スクリプトで再検査する。
+        val quick = quickResult(saved, stamp, before, deep)?.takeUnless {
+            it.state == VectorSafetyState.HEALTHY && (localWrites.unconfirmedReport ||
+                remoteWrites?.unconfirmedReport == true)
+        }
         if (quick != null) {
             if (quick.state == VectorSafetyState.CONTAMINATED) {
                 // サービス未接続時に検知した汚染も、接続後にホストへ知らせる。
                 last = saved.first { it.contaminatedAt(stamp) }
-                if (!stored.contaminatedAt(stamp)) last.save(local)
-                if (remote != null && shared?.contaminatedAt(stamp) != true) last.save(remote)
+                if (localWrites.needsReport(stored, stamp)) localWrites.save(local, last)
+                if (remote != null && remoteWrites?.needsReport(shared, stamp) == true) {
+                    remoteWrites.save(remote, last)
+                }
                 return quick
             }
             // 軽量判定では FD 記録に触れず、未保存の基準値だけを補う。
@@ -109,9 +140,9 @@ internal object VectorDiagnostics {
                 record.baseline?.takeIf { it.matches(stamp, null) }
             } ?: VectorBaseline(checkNotNull(before), stamp, null)
             last = Record(baseline = baseline)
-            val persisted = saveBaseline(local, stored, baseline)
-            val published = service == null || (remote != null && shared != null &&
-                saveBaseline(remote, shared, baseline))
+            val persisted = localWrites.saveBaseline(local, stored, baseline)
+            val published = remoteWrites == null || (remote != null && shared != null &&
+                remoteWrites.saveBaseline(remote, shared, baseline))
             return if (persisted && published) quick else Result(VectorSafetyState.UNKNOWN)
         }
 
@@ -124,10 +155,10 @@ internal object VectorDiagnostics {
         last = resolve(saved, stamp, before, server, probe.report)
         val state = VectorSafetyGate.state(server, last.report, last.baseline?.server,
             rootUnavailable = probe.rootUnavailable)
-        val persisted = last.save(local)
+        val persisted = localWrites.save(local, last)
         // 読み出せなかった共有記録を正常判定で上書きしない。
-        val published = service == null || (remote != null &&
-            (shared != null || state == VectorSafetyState.CONTAMINATED) && last.save(remote))
+        val published = remoteWrites == null || (remote != null &&
+            (shared != null || state == VectorSafetyState.CONTAMINATED) && remoteWrites.save(remote, last))
         if (!state.requiresReboot && (!persisted || !published)) return Result(VectorSafetyState.UNKNOWN)
         return Result(state, last.report)
     }

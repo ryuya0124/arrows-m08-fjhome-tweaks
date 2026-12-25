@@ -3,7 +3,6 @@ package net.ryuya_dev.fjhometweaks.hook
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.Application
-import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
@@ -37,6 +36,7 @@ import net.ryuya_dev.fjhometweaks.config.TweaksConfig
 import net.ryuya_dev.fjhometweaks.dex.DexFeatureCache
 import net.ryuya_dev.fjhometweaks.guard.CrashGuard
 import net.ryuya_dev.fjhometweaks.guard.GuardStatusProvider
+import net.ryuya_dev.fjhometweaks.guard.GuardStatusStore
 import net.ryuya_dev.fjhometweaks.guard.Health
 import net.ryuya_dev.fjhometweaks.guard.RuntimeHealthGuard
 import net.ryuya_dev.fjhometweaks.guard.ServerGeneration
@@ -108,7 +108,6 @@ class FjHomeTweaksModule internal constructor(
     @Volatile private var hostClassLoader: ClassLoader? = null
     @Volatile private var hostApkPath: String? = null
     @Volatile private var hostDeDataDir: String? = null
-    @Volatile private var hostDataDir: String? = null
     @Volatile private var hostProcessName: String? = null
     @Volatile private var hostSplitSourceDirs: List<String> = emptyList()
     @Volatile private var lastResolverSource: String = ""
@@ -131,17 +130,16 @@ class FjHomeTweaksModule internal constructor(
     @Volatile private var vectorReport: VectorReport? = null
     private var observedPrefs: SharedPreferences? = null
     private var pendingInitialization: Runnable? = null
+    private var unlockedContext: Context? = null
+    private var registrationComplete = false
+    private val reportSequence = AtomicInteger()
     private val safetyListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (key == VectorSafetyGate.KEY || key == VectorSafetyGate.BASELINE_KEY || key == null) {
             synchronized(this) {
                 if (observedPrefs !== prefs) return@synchronized
                 readSafety(prefs, reportChanged = key == VectorSafetyGate.KEY)
-                health.vectorBlocked = !hostAllowed()
-                if (health.vectorBlocked) parallelHook?.clearReopen("vector-blocked")
-                else {
-                    pendingInitialization?.let { Handler(Looper.getMainLooper()).post(it) }
-                    pendingInitialization = null
-                }
+                updateVectorState()
+                resumeIfReady()
             }
         }
     }
@@ -190,7 +188,6 @@ class FjHomeTweaksModule internal constructor(
         hostClassLoader = classLoader
         hostApkPath = appInfo?.sourceDir
         hostDeDataDir = appInfo?.deviceProtectedDataDir
-        hostDataDir = appInfo?.dataDir
         hostProcessName = processName?.takeIf { it.isNotBlank() } ?: param.packageName
         hostSplitSourceDirs = appInfo?.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
 
@@ -218,7 +215,7 @@ class FjHomeTweaksModule internal constructor(
                     loader,
                     hostApkPath,
                     hostDeDataDir,
-                    hostDataDir,
+                    null, // 旧版の引き継ぎ配列と添字を合わせる。
                     hostProcessName,
                     ArrayList(hostSplitSourceDirs),
                     hostPackageName,
@@ -289,7 +286,6 @@ class FjHomeTweaksModule internal constructor(
 
         var apkPath = savedList?.getOrNull(1) as? String
         var deDataDir = savedList?.getOrNull(2) as? String
-        var dataDir = savedList?.getOrNull(3) as? String
         val processName = (savedList?.getOrNull(4) as? String) ?: param.processName
         var splits = (savedList?.getOrNull(5) as? List<*>)?.mapNotNull { it as? String }.orEmpty()
 
@@ -298,7 +294,6 @@ class FjHomeTweaksModule internal constructor(
         if (fallbackInfo != null) {
             if (apkPath == null) apkPath = fallbackInfo.sourceDir
             if (deDataDir == null) deDataDir = fallbackInfo.deviceProtectedDataDir
-            if (dataDir == null) dataDir = fallbackInfo.dataDir
             if (splits.isEmpty()) {
                 splits = fallbackInfo.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
             }
@@ -313,7 +308,6 @@ class FjHomeTweaksModule internal constructor(
         hostClassLoader = loader
         hostApkPath = apkPath
         hostDeDataDir = deDataDir
-        hostDataDir = dataDir
         hostProcessName = processName.ifBlank { hostPackageName ?: TweaksConfig.TARGET_PACKAGE }
         hostSplitSourceDirs = splits
         hooksInitialized.set(true)
@@ -359,47 +353,36 @@ class FjHomeTweaksModule internal constructor(
 
         // 既存の設定配信を利用し、ホストから検査要求や追加の同期問い合わせを行わない。
         val remotePrefs = observeRemotePreferences()
-        health.vectorBlocked = !hostAllowed()
+        updateVectorState()
         if (health.vectorBlocked) {
             pendingInitialization = Runnable {
                 runCatching { initializeForHost(generation, reloading, priorAttemptId, paused) }
                     .onFailure { log(Log.ERROR, TweaksConfig.LOG_TAG, "検査後の初期化に失敗しました", it) }
             }
             if (remotePrefs == null) {
-                scheduleAfterUnlock(generation) {
-                    // 設定が取得できなかった場合は検査結果の通知自体を受け取れない。
-                    if (pendingInitialization != null && observeRemotePreferences() != null) {
-                        health.vectorBlocked = !hostAllowed()
-                        if (!health.vectorBlocked) {
-                            val retry = pendingInitialization
-                            pendingInitialization = null
-                            retry?.run()
-                        }
-                    }
+                scheduleAfterUnlock(generation) { app ->
+                    unlockedContext = app
+                    resumeIfReady()
                 }
             }
             return false
         }
         configureDexKitModuleSafely()
         val resetEpoch = readResetEpoch(remotePrefs)
-        val hostSignature =
-            CrashGuard.hostSignatureForApk(
-                apkPath = hostApkPath,
-                hostVersionCode = hostVersionCode,
-                splitSourceDirs = hostSplitSourceDirs.toTypedArray(),
-            )
-        val guardFile =
-            CrashGuard.appFile(
-                deviceProtectedDataDir = hostDeDataDir,
-                dataDir = hostDataDir,
-                processName = hostProcessName,
-            )
+        val targetInfo = DexFeatureCache.TargetInfo(
+            apkPath = hostApkPath,
+            deviceProtectedDataDir = hostDeDataDir,
+            processName = hostProcessName,
+            hostVersionCode = hostVersionCode,
+            splitSourceDirs = hostSplitSourceDirs,
+        )
+        val guardFile = CrashGuard.appFile(deviceProtectedDataDir = hostDeDataDir, processName = hostProcessName)
 
         // クラッシュガード起動試行チェック（連続 3 回失敗時はセーフモードで自動スキップ）
         val begin =
             CrashGuard.beginAttempt(
                 file = guardFile,
-                hostSignature = hostSignature,
+                hostSignature = targetInfo.hostSignature,
                 moduleVersion = BuildConfig.VERSION_CODE,
                 resetEpoch = resetEpoch,
                 pid = Process.myPid(),
@@ -412,29 +395,35 @@ class FjHomeTweaksModule internal constructor(
             log(
                 Log.WARN,
                 TweaksConfig.LOG_TAG,
-                "クラッシュ保護（セーフモード）発動中のためフックをスキップします (strikes=${begin.state.strikes})",
+                begin.failureReason?.let { "フックの登録を保留します。$it" }
+                    ?: "クラッシュ保護（セーフモード）発動中のためフックをスキップします (strikes=${begin.state.strikes})",
             )
             scheduleGuardReport(
                 generation = generation,
                 blocked = true,
                 strikes = begin.state.strikes,
                 resetEpoch = begin.state.resetEpoch,
-                fallbackSource = "safe_mode",
+                fallbackSource = if (begin.failureReason != null) GuardStatusStore.SOURCE_UNAVAILABLE else "safe_mode",
                 delayMs = 1500L,
             )
             return false
         }
-        health.start(healthScheduler, ::currentApplicationContext, paused || begin.temporaryPause) { status ->
+        health.start(
+            healthScheduler, ::currentApplicationContext, paused || begin.temporaryPause,
+            transitionLock = this,
+            onSample = {
+                if (generation == reloadGeneration.get() && (health.vectorBlocked || observedPrefs == null)) {
+                    if (health.vectorBlocked) updateVectorState()
+                    resumeIfReady()
+                }
+            },
+        ) { status ->
             if (reloadGeneration.get() == generation) {
-                if (status != Health.NORMAL) wallpaperHook?.clearCaches()
-                if (status == Health.STOPPED) {
-                    systemUiHook?.restore()
-                    if (hostPackageName == TweaksConfig.TARGET_PACKAGE) {
-                        parallelHook?.clearReopen("health-stopped")
-                        ParallelLaunchController.suspendSessions()
-                        ConcurrentCloseOpenController.suspendSessions()
-                    }
-                } else systemUiHook?.resume()
+                if (status == Health.STOPPED) suspendAndRestoreActiveFeatures()
+                else {
+                    if (status == Health.PRESSURE) wallpaperHook?.clearCaches()
+                    resumeIfReady()
+                }
             }
         }
 
@@ -442,7 +431,6 @@ class FjHomeTweaksModule internal constructor(
         val sanitizedProc = CrashGuard.sanitizeProcessName(hostProcessName)
         val cacheStore = CrashGuard.resolveDeviceProtectedFilesDir(
             deviceProtectedDataDir = hostDeDataDir,
-            dataDir = hostDataDir,
         )?.let {
             FileDeoptCacheStore(File(it, CrashGuard.GUARD_DIR_NAME), "deopt_cache_$sanitizedProc.properties")
         }
@@ -459,38 +447,13 @@ class FjHomeTweaksModule internal constructor(
         )
         val context = HookContext(this, classLoader, remotePrefs, health, deoptSession, hotReloadGate)
         hookContext = context
-        val targetInfo =
-            DexFeatureCache.TargetInfo(
-                apkPath = hostApkPath,
-                deviceProtectedDataDir = hostDeDataDir,
-                dataDir = hostDataDir,
-                processName = hostProcessName,
-                hostVersionCode = hostVersionCode,
-                splitSourceDirs = hostSplitSourceDirs,
-            )
-
-        val featureHooks = createFeatureHooks()
-        val cacheMissedHooks = ArrayList<FjHomeFeatureHook>()
-
-        // 1. キャッシュヒット分はメインスレッドをブロックせず即時フック適用
-        for (featureHook in featureHooks) {
-            // 壁紙はフレームワークの型だけを使うため、初回描画前に登録する。
-            if (featureHook is MultiplePictureWallpaperFeatureHook) {
-                installFeatureSafely(featureHook, context, emptyMap(), "reflection")
-                continue
+        registrationComplete = false
+        if (unlockedContext == null) {
+            scheduleAfterUnlock(generation) { app ->
+                unlockedContext = app
+                resumeIfReady()
             }
-            val cached = DexFeatureCache.readCachedFeature(featureHook.featureId, targetInfo)
-            if (cached != null) {
-                installFeatureSafely(
-                    featureHook = featureHook,
-                    context = context,
-                    bindings = if (cached.ready) cached.bindings else emptyMap(),
-                    resolverSource = if (cached.ready) "dexkit_cache" else "reflection_fallback",
-                )
-            } else {
-                cacheMissedHooks += featureHook
-            }
-        }
+        } else resumeIfReady()
 
         // 解析や登録に要した時間は正常稼働時間に含めない。
         fun scheduleHealthy() {
@@ -506,38 +469,154 @@ class FjHomeTweaksModule internal constructor(
                         }
                         CrashGuard.markHealthy(guardFile, begin.state.attemptId)
                     }
-                    if (healthy) reportGuardStatusToApp(false, 0, begin.state.resetEpoch, lastResolverSource)
+                    if (healthy) scheduleGuardReport(generation, false, 0, begin.state.resetEpoch,
+                        lastResolverSource, 0L)
                 },
                 HEALTHY_DELAY_SECONDS,
                 TimeUnit.SECONDS,
             )
         }
 
-        fun hooksReady() = synchronized(this) {
-            if (!canInstall(generation)) return@synchronized
-            scheduleAutoDeopt(generation, context)
+        return Initialization(generation, context, targetInfo, createFeatureHooks()) {
+            registrationComplete = true
             scheduleHealthy()
             scheduleGuardReport(generation, false, begin.state.strikes, begin.state.resetEpoch,
                 lastResolverSource, 1500L)
-        }
+            resumeIfReady()
+        }.start()
+    }
 
-        if (cacheMissedHooks.isEmpty()) {
-            hooksReady()
-            return false
-        }
-        return runCatching {
-            dexWorker.execute {
-                pendingOldHooks.unhookAfter {
-                    try {
-                        if (!canInstall(generation)) return@unhookAfter
-                        val completed = runDexBatchAndInstall(generation, cacheMissedHooks, targetInfo, context)
-                        if (completed) hooksReady()
-                    } catch (error: Throwable) {
-                        if (reloadGeneration.get() == generation) context.logError("DexKit 解析後のフック登録に失敗しました", error)
+    /** 同じ試行の未登録分だけを引き継ぎ、解析の途中で停止しても試行回数を増やさない。 */
+    internal inner class Initialization(
+        private val generation: Int,
+        private val context: HookContext,
+        private val target: DexFeatureCache.TargetInfo,
+        features: List<FjHomeFeatureHook>,
+        private val resolve: (
+            List<FjHomeFeatureHook>, DexFeatureCache.TargetInfo, () -> Boolean,
+        ) -> Map<String, Map<String, String>> = { hooks, info, active ->
+            DexFeatureCache.resolveFeaturesBatch(hooks.associate { it.featureId to it::scanDexBindings }, info, active)
+        },
+        private val onReady: () -> Unit,
+    ) {
+        private val remaining = features.associateByTo(linkedMapOf()) { it.featureId }
+
+        // 初回と再開時はともにモジュールのロック内から呼び出す。
+        fun start(): Boolean {
+            if (!canInstall(generation)) return defer()
+            val ids = remaining.values.filterNot { it is MultiplePictureWallpaperFeatureHook }.map { it.featureId }
+            val cached = DexFeatureCache.readCachedFeatures(ids, target)
+            val iterator = remaining.values.iterator()
+            while (iterator.hasNext()) {
+                val hook = iterator.next()
+                val entry = cached[hook.featureId]
+                val source = when {
+                    hook is MultiplePictureWallpaperFeatureHook -> "reflection"
+                    entry == null -> continue
+                    entry.ready -> "dexkit_cache"
+                    else -> "reflection_fallback"
+                }
+                if (!canInstall(generation)) return defer()
+                installFeatureSafely(hook, context, entry?.bindings.orEmpty(), source)
+                iterator.remove()
+            }
+            if (remaining.isEmpty()) {
+                if (!canInstall(generation)) return defer()
+                onReady()
+                return false
+            }
+            return runCatching {
+                dexWorker.execute {
+                    pendingOldHooks.unhookAfter {
+                        val pauses = health.pauses
+                        try {
+                            scanAndInstall(pauses)
+                        } catch (error: Throwable) {
+                            synchronized(this@FjHomeTweaksModule) {
+                                if (generation != reloadGeneration.get()) return@synchronized
+                                if (error is InterruptedException || pauses != health.pauses || !canInstall(generation)) defer()
+                                else context.logError("DexKit 解析後のフック登録に失敗しました", error)
+                            }
+                        }
                     }
                 }
+            }.onFailure { context.logError("DexKit 解析の開始に失敗しました", it) }.isSuccess
+        }
+
+        private fun scanAndInstall(pauses: Int) {
+            val hooks = remaining.values.toList()
+            var cancelled = false
+            val resolved = resolve(hooks, target) {
+                if (pauses != health.pauses || !canInstall(generation)) cancelled = true
+                !cancelled
             }
-        }.onFailure { context.logError("DexKit 解析の開始に失敗しました", it) }.isSuccess
+            // 解析はロック外で行い、登録と未完了一覧の更新を一つずつ停止処理と直列化する。
+            for (hook in hooks) {
+                synchronized(this@FjHomeTweaksModule) {
+                    if (cancelled || pauses != health.pauses || !canInstall(generation)) {
+                        defer()
+                        return
+                    }
+                    val bindings = resolved[hook.featureId].orEmpty()
+                    installFeatureSafely(hook, context, bindings,
+                        if (bindings.isNotEmpty()) "dexkit_scan" else "reflection_fallback")
+                    remaining.remove(hook.featureId)
+                }
+            }
+            synchronized(this@FjHomeTweaksModule) {
+                if (canInstall(generation)) onReady() else defer()
+            }
+        }
+
+        private fun defer(): Boolean {
+            if (generation != reloadGeneration.get() || hotReloadGate.isRetired) return false
+            pendingInitialization = Runnable {
+                if (generation == reloadGeneration.get() && !hotReloadGate.isRetired) start()
+            }
+            // ワーカーが中断を認識するより先に停止が解除された場合も、再開通知を取りこぼさない。
+            if (!health.bypass) guardScheduler.execute {
+                synchronized(this@FjHomeTweaksModule) {
+                    if (generation == reloadGeneration.get()) resumeIfReady()
+                }
+            }
+            return false
+        }
+    }
+
+    private fun suspendAndRestoreActiveFeatures() {
+        systemUiHook?.restore()
+        wallpaperHook?.clearCaches()
+        if (hostPackageName == TweaksConfig.TARGET_PACKAGE) {
+            parallelHook?.clearReopen("suspended")
+            ParallelLaunchController.suspendSessions()
+            ConcurrentCloseOpenController.suspendSessions()
+        }
+    }
+
+    private fun updateVectorState() {
+        val blocked = !hostAllowed()
+        if (health.vectorBlocked == blocked) return
+        health.vectorBlocked = blocked
+        if (blocked) suspendAndRestoreActiveFeatures()
+    }
+
+    /** アンロック通知と負荷回復はどちらが先でもよい。停止中は解除通知の受信に必要な接続だけ許す。 */
+    private fun resumeIfReady() {
+        if (hotReloadGate.isRetired || health.memoryStopped) return
+        val app = unlockedContext
+        if (app != null && observedPrefs == null) {
+            val prefs = observeRemotePreferences()
+            if (prefs != null) {
+                updateVectorState()
+                hookContext?.attachRemotePreferences(prefs)
+            }
+        }
+        if (health.bypass) return
+        systemUiHook?.resume()
+        val pending = pendingInitialization
+        pendingInitialization = null
+        pending?.run()
+        if (registrationComplete && app != null && !health.bypass) hookContext?.scheduleDeopt(app)
     }
 
     private fun observeRemotePreferences(): SharedPreferences? =
@@ -546,22 +625,6 @@ class FjHomeTweaksModule internal constructor(
             runCatching { prefs.registerOnSharedPreferenceChangeListener(safetyListener) }
             readSafety(prefs)
         }
-
-    private fun reconnectRemotePreferencesIfNeeded(context: HookContext) {
-        if (observedPrefs != null) return
-        val prefs = observeRemotePreferences() ?: return
-        health.vectorBlocked = !hostAllowed()
-        context.attachRemotePreferences(prefs)
-    }
-
-    private fun scheduleAutoDeopt(generation: Int, context: HookContext) {
-        scheduleAfterUnlock(generation) { appContext ->
-            if (!health.bypass) {
-                reconnectRemotePreferencesIfNeeded(context)
-                context.scheduleDeopt(appContext)
-            }
-        }
-    }
 
     /** 起動直後で Application が未生成の場合に限り、登録完了から 1.5 秒後と 5 秒後に再試行する。 */
     private fun scheduleAfterUnlock(generation: Int, action: (Context) -> Unit) {
@@ -603,42 +666,17 @@ class FjHomeTweaksModule internal constructor(
         val manager = context?.getSystemService(ActivityManager::class.java) ?: return null
         val exit = manager.getHistoricalProcessExitReasons(hostPackageName, 0, 16)
             .filter { it.processName == hostProcessName }.maxByOrNull { it.timestamp } ?: return null
-        CrashGuard.PreviousExit(exit.pid, exit.timestamp, exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY)
+        CrashGuard.PreviousExit(exit.pid, exit.timestamp, exit.reason)
     }.getOrNull()
 
-    private fun canInstall(generation: Int): Boolean =
-        reloadGeneration.get() == generation && !hotReloadGate.isRetired &&
-            !Thread.currentThread().isInterrupted && !health.vectorBlocked && hostAllowed()
-
-    /** キャッシュミス機能群を 1 つの DexKitBridge でまとめて解析しフックを適用する。 */
-    private fun runDexBatchAndInstall(
-        generation: Int,
-        missedHooks: List<FjHomeFeatureHook>,
-        targetInfo: DexFeatureCache.TargetInfo,
-        context: HookContext,
-    ): Boolean {
-        val scanners = missedHooks.associate { hook -> hook.featureId to hook::scanDexBindings }
-        var cancelled = false
-        val resolvedMap = DexFeatureCache.resolveFeaturesBatch(scanners, targetInfo) {
-            if (!canInstall(generation)) cancelled = true
-            !cancelled
+    private fun canInstall(generation: Int): Boolean {
+        if (generation != reloadGeneration.get() || hotReloadGate.isRetired ||
+            Thread.currentThread().isInterrupted || health.bypass) return false
+        if (hostAllowed()) return true
+        synchronized(this) {
+            if (generation == reloadGeneration.get() && !hotReloadGate.isRetired) updateVectorState()
         }
-        // 一度でも中断された解析は、直後に停止条件が解消しても完了扱いにしない。
-        if (cancelled) return false
-        // 解析中はロックを持たず、旧世代の失効と各フックの登録だけを直列化する。
-        for (hook in missedHooks) {
-            synchronized(this) {
-                if (!canInstall(generation)) return false
-                val bindings = resolvedMap[hook.featureId].orEmpty()
-                installFeatureSafely(
-                    featureHook = hook,
-                    context = context,
-                    bindings = bindings,
-                    resolverSource = if (bindings.isNotEmpty()) "dexkit_scan" else "reflection_fallback",
-                )
-            }
-        }
-        return canInstall(generation)
+        return false
     }
 
     /** 個別機能フックを例外隔離して組み込み、解決ソースを記録する。 */
@@ -674,15 +712,20 @@ class FjHomeTweaksModule internal constructor(
         fallbackSource: String,
         delayMs: Long,
     ) {
-        guardScheduler.schedule(
-            {
-                if (reloadGeneration.get() != generation) return@schedule
-                val source = lastResolverSource.ifEmpty { fallbackSource }
-                reportGuardStatusToApp(blocked, strikes, resetEpoch, source)
-            },
-            delayMs,
-            TimeUnit.MILLISECONDS,
-        )
+        if (hostPackageName != TweaksConfig.TARGET_PACKAGE || reloadGeneration.get() != generation) return
+        // 同一世代でも、正常化後の報告を古い試行の再送で上書きしない。
+        val sequence = reportSequence.incrementAndGet()
+        fun current() = generation == reloadGeneration.get() && sequence == reportSequence.get() &&
+            !hotReloadGate.isRetired
+        fun send(delay: Long, retries: Int) {
+            if (!current()) return
+            guardScheduler.schedule({
+                if (!current()) return@schedule
+                val saved = reportGuardStatusToApp(blocked, strikes, resetEpoch, lastResolverSource.ifEmpty { fallbackSource })
+                if (!saved && retries > 0 && current()) send(2_000L, retries - 1)
+            }, delay, TimeUnit.MILLISECONDS)
+        }
+        send(delayMs, 3)
     }
 
     private fun configureDexKitModuleSafely() {
@@ -698,10 +741,10 @@ class FjHomeTweaksModule internal constructor(
         strikes: Int,
         resetEpoch: Long,
         resolverSource: String,
-    ) {
-        if (health.suppressWork || hostPackageName != TweaksConfig.TARGET_PACKAGE) return
-        runCatching {
-            val appContext = currentApplicationContext() ?: return
+    ): Boolean {
+        if (health.suppressWork || hostPackageName != TweaksConfig.TARGET_PACKAGE) return false
+        return runCatching {
+            val appContext = currentApplicationContext() ?: return false
             val extras =
                 Bundle().apply {
                     putBoolean(GuardStatusProvider.KEY_BLOCKED, blocked)
@@ -710,12 +753,13 @@ class FjHomeTweaksModule internal constructor(
                     putLong(GuardStatusProvider.KEY_RESET_EPOCH, resetEpoch)
                     putString(GuardStatusProvider.KEY_RESOLVER_SOURCE, resolverSource)
                 }
-            if (health.suppressWork) return
+            if (health.suppressWork) return false
             appContext.contentResolver.acquireUnstableContentProviderClient(GuardStatusProvider.contentUri())
                 ?.use { client ->
-                    if (!health.suppressWork) client.call(GuardStatusProvider.METHOD_REPORT_GUARD, null, extras)
-                }
-        }
+                    !health.suppressWork && client.call(GuardStatusProvider.METHOD_REPORT_GUARD, null, extras)
+                        ?.getBoolean(GuardStatusProvider.KEY_SAVED, false) == true
+                } == true
+        }.getOrDefault(false)
     }
 
     private fun loadRemotePreferencesSafely(): SharedPreferences? =
@@ -734,17 +778,20 @@ class FjHomeTweaksModule internal constructor(
         /** 起動後この秒数クラッシュせずに稼働すれば健全とみなしストライク数をリセットする */
         private const val HEALTHY_DELAY_SECONDS = 10L
 
-        @SuppressLint("PrivateApi")
-        private fun currentApplicationContext(): Context? =
+        @Volatile private var application: Application? = null
+
+        @get:SuppressLint("PrivateApi")
+        private val applicationMethod by lazy {
             runCatching {
-                    val activityThread = Class.forName("android.app.ActivityThread")
-                    val method =
-                        activityThread.getDeclaredMethod("currentApplication").apply {
-                            isAccessible = true
-                        }
-                    method.invoke(null) as? Context
-                }
-                .getOrNull()
+                Class.forName("android.app.ActivityThread").getDeclaredMethod("currentApplication")
+                    .apply { isAccessible = true }
+            }.getOrNull()
+        }
+
+        // Application の生成前は null を確定させず、次の監視周期でも取得を試す。
+        private fun currentApplicationContext(): Context? = application
+            ?: runCatching { applicationMethod?.invoke(null) as? Application }.getOrNull()
+                ?.also { application = it }
 
         private fun resolveHostVersion(packageName: String, info: ApplicationInfo?): Long {
             // Application 作成前の起動でもホストのバージョンを取得する。

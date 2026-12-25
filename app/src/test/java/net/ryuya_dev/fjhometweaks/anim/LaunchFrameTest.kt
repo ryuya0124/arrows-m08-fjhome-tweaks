@@ -142,4 +142,12 @@ class LaunchFrameTest {
         assertEquals(0.8f, partial.advance(1L), 0f)
         assertEquals(0f, partial.advance(190_000_001L), 0f)
     }
+
+    @Test fun unsanitizedAlphaUsesEntireShortLaunchWithoutJump() {
+        val raw = AnimationParams(openDurationMs = 150, openWindowAlphaDurationMs = 600)
+        for (u in listOf(0f, 0.125f, 0.5f, 0.99f, 1f)) {
+            assertEquals(openingAlpha(u, raw.sanitized()), openingAlpha(u, raw), 0f)
+        }
+        assertEquals(1f, openingAlpha(1f, raw), 0f)
+    }
 }

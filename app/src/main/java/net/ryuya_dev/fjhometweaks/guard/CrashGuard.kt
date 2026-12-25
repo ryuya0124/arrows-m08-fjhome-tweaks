@@ -1,5 +1,6 @@
 package net.ryuya_dev.fjhometweaks.guard
 
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -40,13 +41,22 @@ object CrashGuard {
         val pendingStrike: Boolean = false,
     )
 
-    data class PreviousExit(val pid: Int, val timestamp: Long, val lowMemory: Boolean)
+    data class PreviousExit(
+        val pid: Int,
+        val timestamp: Long,
+        val reason: Int,
+        val sdk: Int = Build.VERSION.SDK_INT,
+    ) {
+        val lowMemory get() = reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+            (sdk >= 37 && reason == ApplicationExitInfo.REASON_MEMORY_LIMITER)
+    }
 
     /** [beginAttempt] の評価結果。 */
     data class BeginResult(
         val allowed: Boolean,
         val state: State,
         val temporaryPause: Boolean = false,
+        val failureReason: String? = null,
     )
 
     /**
@@ -66,7 +76,7 @@ object CrashGuard {
         val versionChanged =
             current.moduleVersion != moduleVersion || current.hostSignature != hostSignature
         val epochReset = resetEpoch > 0L && current.resetEpoch != resetEpoch
-        val base =
+        val initial =
             if (versionChanged || epochReset) {
                 val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else current.resetEpoch
                 evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch)
@@ -74,30 +84,30 @@ object CrashGuard {
                 current
             }
 
-        // 正常化後の低メモリ終了でも一時退避する。取り消せるのは直前の未確定分だけ。
-        val lowMemoryExit = !reloading && previousExit?.lowMemory == true &&
-            base.pid > 0 && previousExit.pid == base.pid &&
-            base.startedAt > 0 && previousExit.timestamp >= base.startedAt
-        val refund = lowMemoryExit && base.pendingStrike
+        val exit = previousExit?.takeIf {
+            !reloading && initial.pid > 0 && it.pid == initial.pid &&
+                initial.startedAt > 0 && it.timestamp >= initial.startedAt
+        }
+        // 強制停止では前回分だけを取り消し、今回は通常の新規試行として保護する。
+        val lowMemoryExit = exit?.lowMemory == true
+        val base = if (initial.pendingStrike &&
+            (lowMemoryExit || exit?.reason == ApplicationExitInfo.REASON_USER_REQUESTED)
+        ) {
+            val strikes = (initial.strikes - 1).coerceAtLeast(0)
+            initial.copy(strikes = strikes, disabled = strikes >= MAX_STRIKES, pendingStrike = false)
+        } else initial
         val continuing = reloading && !priorAttemptId.isNullOrEmpty() && priorAttemptId == base.attemptId
-        if (continuing || lowMemoryExit || reloading) {
-            if (!continuing && !refund && (base.disabled || base.strikes >= MAX_STRIKES)) {
+        if (lowMemoryExit || reloading) {
+            if (!continuing && (base.disabled || base.strikes >= MAX_STRIKES)) {
                 return BeginResult(allowed = false, state = base.copy(disabled = true))
-            }
-            val strikes = when {
-                refund -> (base.strikes - 1).coerceAtLeast(0)
-                reloading || lowMemoryExit -> base.strikes
-                else -> base.strikes + 1
             }
             return BeginResult(
                 allowed = true,
                 state = base.copy(
-                    strikes = strikes,
-                    disabled = strikes >= MAX_STRIKES,
                     attemptId = UUID.randomUUID().toString(),
                     pid = pid,
                     startedAt = System.currentTimeMillis(),
-                    pendingStrike = if (reloading) continuing && base.pendingStrike else !lowMemoryExit,
+                    pendingStrike = continuing && base.pendingStrike,
                 ),
                 temporaryPause = lowMemoryExit,
             )
@@ -165,11 +175,10 @@ object CrashGuard {
         return if (cleaned.isNullOrBlank()) "main" else cleaned
     }
 
-    /** DE ストレージの files ディレクトリを優先的に解決する（cache は使用しない）。 */
+    /** アンロック前にも呼び出すため、DE ストレージがなければ保留する。 */
     fun resolveDeviceProtectedFilesDir(
         context: Context? = null,
         deviceProtectedDataDir: String? = null,
-        dataDir: String? = null,
     ): File? {
         if (context != null) {
             val fromContext =
@@ -178,8 +187,6 @@ object CrashGuard {
         }
         val deDir = deviceProtectedDataDir?.takeIf { it.isNotBlank() }
         if (deDir != null) return File(deDir, "files")
-        val ceDir = dataDir?.takeIf { it.isNotBlank() }
-        if (ceDir != null) return File(ceDir, "files")
         return null
     }
 
@@ -187,11 +194,10 @@ object CrashGuard {
     fun appFile(
         context: Context? = null,
         deviceProtectedDataDir: String? = null,
-        dataDir: String? = null,
         processName: String? = null,
     ): File? {
         val baseFilesDir =
-            resolveDeviceProtectedFilesDir(context, deviceProtectedDataDir, dataDir) ?: return null
+            resolveDeviceProtectedFilesDir(context, deviceProtectedDataDir) ?: return null
         val guardDir = File(baseFilesDir, GUARD_DIR_NAME)
         val sanitizedProcess = sanitizeProcessName(processName)
         return File(guardDir, "crash_guard_$sanitizedProcess.properties")
@@ -242,20 +248,22 @@ object CrashGuard {
         fun begin(current: State) = evaluateBegin(
             current, moduleVersion, hostSignature, resetEpoch, pid, previousExit, reloading, priorAttemptId,
         )
-        if (file == null) return begin(State())
+        fun unavailable(reason: String, state: State = State(resetEpoch = resetEpoch)) =
+            BeginResult(allowed = false, state = state, failureReason = reason)
+        if (file == null) return unavailable("保護記録用の DE 領域を取得できません")
         return withFileLock(file) {
             val current = readState(file)
             val result = begin(current)
+            if (result.state != current && !writeState(file, result.state)) {
+                return@withFileLock unavailable("保護記録を書き込めません", current)
+            }
             if (!result.allowed) {
-                if (!current.disabled) writeState(file, result.state)
                 logWarn(
                     "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}",
                 )
-                return@withFileLock result
             }
-            writeState(file, result.state)
             result
-        }
+        } ?: unavailable("保護記録のロックを取得できません")
     }
 
     /** 起動後の安定稼働を確認した段階でストライク数を 0 へリセットする。 */
@@ -276,7 +284,7 @@ object CrashGuard {
                     pendingStrike = false,
                 ),
             )
-        }
+        } ?: false
     }
 
     /** 保存されている状態ファイルを読み取る。 */
@@ -328,7 +336,7 @@ object CrashGuard {
             .onFailure { error -> logWarn("CRASH_GUARD_WRITE_FAILED file=${file.absolutePath}", error) }
             .getOrDefault(false)
 
-    private inline fun <T> withFileLock(file: File, block: () -> T): T {
+    private inline fun <T> withFileLock(file: File, block: () -> T): T? {
         val parent = file.parentFile
         if (parent != null && !parent.exists()) {
             runCatching { parent.mkdirs() }
@@ -339,19 +347,19 @@ object CrashGuard {
                 .onFailure { error ->
                     logWarn("CRASH_GUARD_LOCK_OPEN_FAILED file=${lockFile.absolutePath}", error)
                 }
-                .getOrNull() ?: return block()
+                .getOrNull() ?: return null
 
         return lockStream.use { stream ->
             val lock =
-                runCatching { stream.channel.lock() }
+                runCatching { stream.channel.tryLock() }
                     .onFailure { error ->
                         logWarn("CRASH_GUARD_LOCK_FAILED file=${lockFile.absolutePath}", error)
                     }
-                    .getOrNull()
+                    .getOrNull() ?: return null
             try {
                 block()
             } finally {
-                runCatching { lock?.release() }
+                runCatching { lock.release() }
             }
         }
     }

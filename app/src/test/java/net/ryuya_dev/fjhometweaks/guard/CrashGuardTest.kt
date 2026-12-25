@@ -1,6 +1,8 @@
 package net.ryuya_dev.fjhometweaks.guard
 
+import android.app.ApplicationExitInfo
 import java.io.File
+import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,16 +85,16 @@ class CrashGuardTest {
 
     @Test fun onlyMatchingLowMemoryExitCancelsPendingStrikeAndTemporarilyPauses() {
         val third = CrashGuard.State(140, "host", 3, true, 0, "third", 10, 500, pendingStrike = true)
-        val exit = CrashGuard.PreviousExit(10, 600, true)
+        val exit = CrashGuard.PreviousExit(10, 600, ApplicationExitInfo.REASON_LOW_MEMORY)
         val result = CrashGuard.evaluateBegin(third, 140, "host", pid = 11, previousExit = exit)
         assertTrue(result.allowed && result.temporaryPause)
         assertEquals(2, result.state.strikes)
         assertFalse(result.state.disabled)
         val again = CrashGuard.evaluateBegin(result.state, 140, "host", pid = 12,
-            previousExit = CrashGuard.PreviousExit(11, result.state.startedAt + 1, true))
+            previousExit = CrashGuard.PreviousExit(11, result.state.startedAt + 1, ApplicationExitInfo.REASON_LOW_MEMORY))
         assertTrue(again.allowed && again.temporaryPause)
         assertEquals(2, again.state.strikes)
-        for (other in listOf(exit.copy(timestamp = 499), exit.copy(pid = 9), exit.copy(lowMemory = false))) {
+        for (other in listOf(exit.copy(timestamp = 499), exit.copy(pid = 9), exit.copy(reason = ApplicationExitInfo.REASON_CRASH))) {
             val blocked = CrashGuard.evaluateBegin(third, 140, "host", previousExit = other)
             assertFalse(blocked.allowed || blocked.temporaryPause)
         }
@@ -102,7 +104,7 @@ class CrashGuardTest {
         val file = File(folder.root, "guard.properties")
         val healthy = CrashGuard.beginAttempt(file, "host", 140, pid = 10).state
         assertTrue(CrashGuard.markHealthy(file, healthy.attemptId))
-        val exit = CrashGuard.PreviousExit(10, healthy.startedAt + 10_000, true)
+        val exit = CrashGuard.PreviousExit(10, healthy.startedAt + 10_000, ApplicationExitInfo.REASON_LOW_MEMORY)
         val next = CrashGuard.beginAttempt(file, "host", 140, pid = 11, previousExit = exit)
         assertTrue(next.temporaryPause)
         assertEquals(0, next.state.strikes)
@@ -126,5 +128,53 @@ class CrashGuardTest {
         val result = CrashGuard.beginAttempt(file, "host", 145)
         assertFalse(result.allowed)
         assertEquals(current.copy(disabled = true), CrashGuard.readState(file))
+    }
+
+    @Test fun missingStorageBusyLockAndFailedWriteDoNotAllowHooks() {
+        fun blocked(file: File?, message: String) {
+            val result = CrashGuard.beginAttempt(file, "host", 147)
+            assertFalse(result.allowed)
+            assertTrue(result.failureReason.orEmpty().contains(message))
+        }
+        assertEquals(null, CrashGuard.resolveDeviceProtectedFilesDir(deviceProtectedDataDir = " "))
+        blocked(null, "DE")
+        val file = File(folder.root, "guard")
+        FileOutputStream(File(folder.root, "guard.lock")).channel.use { channel ->
+            channel.lock().use {
+                blocked(file, "ロック")
+                assertFalse(file.exists())
+            }
+        }
+        blocked(folder.newFolder("occupied"), "書き込めません")
+        assertTrue(CrashGuard.beginAttempt(file, "host", 147).allowed)
+    }
+
+    @Test fun userStopRefundsOnlyTheMatchingPendingStrikeAndProtectsNextAttempt() {
+        val third = CrashGuard.State(147, "host", 3, true, 0, "third", 10, 500, pendingStrike = true)
+        val stop = CrashGuard.PreviousExit(10, 501, ApplicationExitInfo.REASON_USER_REQUESTED)
+        fun begin(exit: CrashGuard.PreviousExit, pending: Boolean = true) =
+            CrashGuard.evaluateBegin(third.copy(pendingStrike = pending), 147, "host", pid = 11, previousExit = exit)
+        val result = begin(stop)
+        assertTrue(result.allowed && result.state.pendingStrike)
+        assertEquals(3, result.state.strikes)
+        assertFalse(result.temporaryPause)
+        assertFalse(begin(stop.copy(pid = 9)).allowed)
+        assertFalse(begin(stop.copy(timestamp = 499)).allowed)
+        assertFalse(begin(stop, pending = false).allowed)
+    }
+
+    @Test fun memoryLimiterOnlyPausesMatchingExitsFromAndroid17() {
+        val current = CrashGuard.State(147, "host", 2, false, 0, "id", 10, 500, pendingStrike = true)
+        val exit = CrashGuard.PreviousExit(10, 500, ApplicationExitInfo.REASON_MEMORY_LIMITER, sdk = 37)
+        fun begin(previous: CrashGuard.PreviousExit) =
+            CrashGuard.evaluateBegin(current, 147, "host", pid = 11, previousExit = previous)
+        val result = begin(exit)
+        assertTrue(result.allowed && result.temporaryPause)
+        assertFalse(result.state.pendingStrike)
+        assertEquals(1, result.state.strikes)
+        for (other in listOf(exit.copy(sdk = 36), exit.copy(pid = 9), exit.copy(timestamp = 499))) {
+            assertFalse(begin(other).temporaryPause)
+            assertEquals(3, begin(other).state.strikes)
+        }
     }
 }
