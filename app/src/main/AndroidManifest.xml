@@ -36,6 +36,12 @@
             android:label="@string/animation_settings"
             android:parentActivityName=".ui.MainActivity" />
 
+        <activity
+            android:name=".ui.LicensesActivity"
+            android:exported="false"
+            android:label="@string/open_source_licenses"
+            android:parentActivityName=".ui.MainActivity" />
+
         <!-- モジュール APK 更新直後に自動ホットリロードを補完実行するためのレシーバー -->
         <receiver
             android:name=".ui.PackageReplacedReceiver"

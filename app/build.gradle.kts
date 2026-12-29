@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.fjhometweaks"
         minSdk = 35
         targetSdk = 36
-        versionCode = 147
-        versionName = "1.6.5"
+        versionCode = 148
+        versionName = "1.6.6"
 
         ndk {
             // M08 (MT6897) は 64bit arm64-v8a 専用のため不要 ABI を除外して APK を軽量化
@@ -100,6 +100,20 @@ android {
                 )
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    // ライセンス本文だけを変更した場合も単体テストを再実行する。
+    inputs.dir("src/main/assets/legal")
+    inputs.file(rootProject.file("LICENSE"))
+
+    // テスト専用の依存や BOM を除き、配布版で解決された成果物をカタログと照合する。
+    val modules = configurations.getByName("releaseRuntimeClasspath")
+        .incoming.artifacts.resolvedArtifacts.map { artifacts ->
+            artifacts.map { it.id.componentIdentifier.displayName }.distinct().sorted().joinToString(",")
+        }
+    inputs.property("releaseRuntimeModules", modules)
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-DreleaseRuntimeModules=${modules.get()}") })
 }
 
 dependencies {

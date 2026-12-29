@@ -91,6 +91,9 @@ class MainActivity : AppCompatActivity() {
             VectorServiceHolder.triggerAutoHotReloadIfStale(force = true)
         }
         resetGuardButton.setOnClickListener { resetCrashGuard() }
+        findViewById<MaterialButton>(R.id.btn_open_source_licenses).setOnClickListener {
+            startActivity(Intent(this, LicensesActivity::class.java))
+        }
 
         buildTweakCards()
         renderServiceState(null, null)
