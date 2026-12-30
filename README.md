@@ -1,5 +1,7 @@
 # arrows FjHome Tweaks
 
+**日本語** | [English](README.en.md)
+
 FCNT **arrows Alpha（M08）** の純正ランチャー「**arrowsホーム**」に、アイコン起点の起動アニメーションや開閉の並列・逆再生アニメーションなどを追加する **Vector モジュール＆設定アプリ** です。
 
 純正の arrowsホームを改変せずに動作し、設定アプリのスイッチから各機能を個別に ON / OFF できます（設定変更はすべて即時反映）。
