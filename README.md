@@ -1,5 +1,10 @@
 # arrows FjHome Tweaks
 
+[![GitHub stars](https://img.shields.io/github/stars/ryuya0124/arrows-m08-fjhome-tweaks?style=flat-square&color=e0a500)](https://github.com/ryuya0124/arrows-m08-fjhome-tweaks/stargazers)
+[![GitHub release downloads](https://img.shields.io/github/downloads/ryuya0124/arrows-m08-fjhome-tweaks/total?style=flat-square&color=007ec6)](https://github.com/ryuya0124/arrows-m08-fjhome-tweaks/releases)
+[![GitHub release](https://img.shields.io/github/v/release/ryuya0124/arrows-m08-fjhome-tweaks?style=flat-square&color=2da44e)](https://github.com/ryuya0124/arrows-m08-fjhome-tweaks/releases/latest)
+![Android 16](https://img.shields.io/badge/Android-16-168454?style=flat-square&logo=android&logoColor=white)
+
 **日本語** | [English](README.en.md)
 
 FCNT **arrows Alpha（M08）** の純正ランチャー「**arrowsホーム**」に、アイコン起点の起動アニメーションや開閉の並列・逆再生アニメーションなどを追加する **Vector モジュール＆設定アプリ** です。
